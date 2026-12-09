@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/thiskevinwang/oauth_harness/oauth"
 )
@@ -193,6 +194,16 @@ func statusStyle(status int) lipgloss.Style {
 
 // resultView renders the scrollable content of the done phase.
 func (m Model) resultView() string {
+	body := m.resultBody()
+	if body == "" {
+		return ""
+	}
+	return body + "\n\n" + labelStyle.Render("The full token response is printed to stdout on exit.")
+}
+
+// resultBody renders the token, claims, introspection, userinfo, and log
+// sections of the done phase.
+func (m Model) resultBody() string {
 	if m.token == nil {
 		return ""
 	}
@@ -242,9 +253,27 @@ func (m Model) resultView() string {
 		b.WriteString(headStyle.Render("Userinfo") + "\n" + prettyJSON(m.userInfo) + "\n\n")
 	}
 
-	b.WriteString(m.logView(-1) + "\n\n")
-	b.WriteString(labelStyle.Render("The full token response is printed to stdout on exit."))
+	b.WriteString(m.logView(-1))
 	return b.String()
+}
+
+// readout returns the screen as plain text for the clipboard: the header,
+// the body, and the whole log, without key help or the note about stdout.
+// Values cut to the screen width stay cut.
+func (m Model) readout() string {
+	body := m.resultBody()
+	if m.phase != phaseDone {
+		body = m.bodyView()
+		if log := m.logView(-1); log != "" {
+			body += "\n\n" + log
+		}
+	}
+	lines := strings.Split(ansi.Strip(m.headerView()+"\n"+body), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	lines[0] = strings.TrimSpace(lines[0]) // The title's padding.
+	return strings.TrimSpace(strings.Join(lines, "\n")) + "\n"
 }
 
 // introspectionView renders the access token introspection section, or ""
@@ -278,9 +307,17 @@ func (m Model) introspectionView() string {
 }
 
 func (m Model) helpText() string {
-	logKey := "W verbose log"
+	help := m.keyHelp()
+	if m.notice != "" {
+		return m.notice + " • " + help
+	}
+	return help
+}
+
+func (m Model) keyHelp() string {
+	logKey := "c copy • W verbose log"
 	if m.verbose {
-		logKey = "W compact log"
+		logKey = "c copy • W compact log"
 	}
 	switch m.phase {
 	case phaseForm:

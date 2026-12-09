@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -86,6 +87,7 @@ type (
 	}
 	clockMsg   struct{ gen int }
 	browserMsg struct{ err error }
+	copiedMsg  struct{ err error }
 )
 
 // Model is the root Bubble Tea model.
@@ -121,6 +123,7 @@ type Model struct {
 
 	log      []logEntry
 	verbose  bool
+	notice   string // shown before the key help until the next key press
 	spinner  spinner.Model
 	viewport viewport.Model
 	width    int
@@ -276,6 +279,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewport()
 		return m, nil
 
+	case copiedMsg:
+		m.notice = "✓ copied to clipboard"
+		if msg.err != nil {
+			m.notice = "copy failed: " + msg.err.Error()
+		}
+		return m, nil
+
 	case browserMsg:
 		if msg.err != nil {
 			m.addLog("open browser: %v", msg.err)
@@ -293,10 +303,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if msg.String() == "W" && m.phase != phaseForm {
-		m.verbose = !m.verbose
-		m.syncViewport()
-		return m, nil
+	m.notice = ""
+	if m.phase != phaseForm {
+		switch msg.String() {
+		case "W":
+			m.verbose = !m.verbose
+			m.syncViewport()
+			return m, nil
+		case "c":
+			return m, copyToClipboard(m.readout())
+		}
 	}
 
 	switch m.phase {
@@ -625,6 +641,12 @@ func (m Model) introspect(token string) tea.Cmd {
 func (m Model) clock() tea.Cmd {
 	gen := m.gen
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return clockMsg{gen: gen} })
+}
+
+func copyToClipboard(text string) tea.Cmd {
+	return func() tea.Msg {
+		return copiedMsg{err: clipboard.WriteAll(text)}
+	}
 }
 
 func openBrowser(url string) tea.Cmd {
