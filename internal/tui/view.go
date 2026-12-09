@@ -1,0 +1,263 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/thiskevinwang/oauth_device_code_harness/internal/deviceflow"
+)
+
+var (
+	accentColor = lipgloss.AdaptiveColor{Light: "#5B3FD9", Dark: "#9D8CFF"}
+	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(accentColor).Padding(0, 1)
+	accentStyle = lipgloss.NewStyle().Foreground(accentColor)
+	labelStyle  = lipgloss.NewStyle().Faint(true)
+	headStyle   = lipgloss.NewStyle().Bold(true).Foreground(accentColor)
+	okStyle     = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
+	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#CF222E", Dark: "#F85149"})
+	helpStyle   = lipgloss.NewStyle().Faint(true)
+	codeStyle   = lipgloss.NewStyle().Bold(true).Foreground(accentColor).
+			Border(lipgloss.RoundedBorder()).BorderForeground(accentColor).Padding(0, 3)
+)
+
+// View implements tea.Model.
+func (m Model) View() string {
+	header := m.headerView()
+	help := helpStyle.Render(m.helpText())
+	if m.phase == phaseDone {
+		return lipgloss.JoinVertical(lipgloss.Left, header, m.viewport.View(), help)
+	}
+	body := m.bodyView()
+	// Show as many recent log lines as fit below the body.
+	logLines := len(m.log)
+	if m.height > 0 {
+		// 2 blank separator lines and 1 log heading line.
+		used := lipgloss.Height(header) + lipgloss.Height(body) + lipgloss.Height(help) + 3
+		logLines = min(logLines, max(m.height-used, 0))
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, "", m.logView(logLines), "", help)
+}
+
+func (m Model) headerView() string {
+	var b strings.Builder
+	b.WriteString(titleStyle.Render("OAuth Device Flow Tester") + "\n\n")
+	if m.phase == phaseForm {
+		if m.fileLoaded {
+			b.WriteString(labelStyle.Render("Loaded "+m.envFile) + "\n")
+		} else {
+			b.WriteString(labelStyle.Render("No "+m.envFile+" found") + "\n")
+		}
+		b.WriteString(labelStyle.Render("Enter the missing settings.") + "\n")
+		return b.String()
+	}
+	secret := "(none, public client)"
+	if m.cfg.ClientSecret != "" {
+		secret = "set"
+	}
+	auth := ""
+	if m.client != nil && m.client.Discovery.TokenEndpoint != "" {
+		auth = "  " + labelStyle.Render("auth ") + m.client.AuthMethod()
+	}
+	b.WriteString(kv("client_id", m.cfg.ClientID) + "  " + labelStyle.Render("secret ") + secret + auth + "\n")
+	b.WriteString(kv("discovery", m.cfg.DiscoveryURL) + "\n")
+	b.WriteString(kv("scopes", strings.Join(m.cfg.Scopes, " ")) + "\n")
+	if len(m.cfg.Resources) > 0 {
+		b.WriteString(kv("resource", strings.Join(m.cfg.Resources, " ")) + "\n")
+	}
+	return b.String()
+}
+
+func (m Model) bodyView() string {
+	switch m.phase {
+	case phaseForm:
+		return m.formView()
+	case phaseDiscovering:
+		return m.spinner.View() + " Fetching discovery document…"
+	case phaseRequestingCode:
+		return m.spinner.View() + " Requesting device code…"
+	case phaseWaiting:
+		return m.waitingView()
+	case phaseFetchingUserInfo:
+		return okStyle.Render("✓ Token issued.") + " " + m.spinner.View() + " Fetching userinfo…"
+	case phaseFailed:
+		return errStyle.Render(fmt.Sprintf("✗ %s failed", m.failStage)) + "\n\n" + wrap(m.failErr.Error(), m.contentWidth())
+	}
+	return ""
+}
+
+func (m Model) formView() string {
+	var b strings.Builder
+	for i, in := range m.inputs {
+		label := map[field]string{
+			fieldClientID:     "client_id",
+			fieldClientSecret: "client_secret",
+			fieldDiscoveryURL: "openid_discovery_url",
+		}[in.field]
+		marker := "  "
+		if i == m.focus {
+			marker = accentStyle.Render("› ")
+			label = headStyle.Render(label)
+		}
+		b.WriteString(marker + label + "\n  " + in.input.View() + "\n\n")
+	}
+	if m.formErr != "" {
+		b.WriteString(errStyle.Render(m.formErr) + "\n")
+	}
+	return b.String()
+}
+
+func (m Model) waitingView() string {
+	var b strings.Builder
+	b.WriteString("Open this URL and enter the code:\n\n")
+	b.WriteString("  " + accentStyle.Render(m.auth.VerificationURI) + "\n\n")
+	b.WriteString(codeStyle.Render(m.auth.UserCode) + "\n\n")
+	if m.auth.VerificationURIComplete != "" {
+		b.WriteString(labelStyle.Render("Or open the prefilled URL:") + "\n  " + m.auth.VerificationURIComplete + "\n\n")
+	}
+	remaining := m.expiresIn()
+	if remaining < 0 {
+		remaining = 0
+	}
+	b.WriteString(m.spinner.View() + " Waiting for approval\n")
+	b.WriteString(fmt.Sprintf("%s  %s  %s\n",
+		kv("expires in", remaining.String()),
+		kv("interval", m.interval.String()),
+		kv("polls", fmt.Sprint(m.polls)),
+	))
+	b.WriteString(kv("last response", m.lastPoll))
+	return b.String()
+}
+
+// logView renders the last n log entries under a heading.
+func (m Model) logView(n int) string {
+	if n <= 0 || len(m.log) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(headStyle.Render("Log") + "\n")
+	for _, line := range m.log[max(len(m.log)-n, 0):] {
+		b.WriteString(labelStyle.Render(truncate(line, m.contentWidth())) + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// resultView renders the scrollable content of the done phase.
+func (m Model) resultView() string {
+	if m.token == nil {
+		return ""
+	}
+	w := m.contentWidth()
+	tok := m.token
+	var b strings.Builder
+	b.WriteString(okStyle.Render("✓ Device flow completed.") + "\n\n")
+
+	b.WriteString(headStyle.Render("Token response") + "\n")
+	b.WriteString(kv("token_type", tok.TokenType) + "\n")
+	if tok.ExpiresIn > 0 {
+		exp := time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Format(time.RFC3339)
+		b.WriteString(kv("expires_in", fmt.Sprintf("%ds (%s)", tok.ExpiresIn, exp)) + "\n")
+	}
+	if tok.Scope != "" {
+		b.WriteString(kv("scope", tok.Scope) + "\n")
+	}
+	b.WriteString(kv("access_token", truncate(tok.AccessToken, w-14)) + "\n")
+	if tok.RefreshToken != "" {
+		b.WriteString(kv("refresh_token", truncate(tok.RefreshToken, w-15)) + "\n")
+	}
+	if tok.IDToken != "" {
+		b.WriteString(kv("id_token", truncate(tok.IDToken, w-10)) + "\n")
+	}
+	b.WriteString("\n")
+
+	writeClaims := func(title, jwt string) {
+		if jwt == "" {
+			return
+		}
+		b.WriteString(headStyle.Render(title) + labelStyle.Render("  (signature not verified)") + "\n")
+		claims, err := deviceflow.DecodeJWTClaims(jwt)
+		if err != nil {
+			b.WriteString(labelStyle.Render(err.Error()+", likely an opaque token") + "\n\n")
+			return
+		}
+		b.WriteString(prettyJSON(claims) + "\n\n")
+	}
+	writeClaims("ID token claims", tok.IDToken)
+	writeClaims("Access token claims", tok.AccessToken)
+
+	switch {
+	case m.userInfoErr != nil:
+		b.WriteString(headStyle.Render("Userinfo") + "\n" + errStyle.Render(wrap(m.userInfoErr.Error(), w)) + "\n\n")
+	case m.userInfo != nil:
+		b.WriteString(headStyle.Render("Userinfo") + "\n" + prettyJSON(m.userInfo) + "\n\n")
+	}
+
+	b.WriteString(m.logView(len(m.log)) + "\n\n")
+	b.WriteString(labelStyle.Render("The full token response is printed to stdout on exit."))
+	return b.String()
+}
+
+func (m Model) helpText() string {
+	switch m.phase {
+	case phaseForm:
+		return "tab/↑↓ move • enter next/submit • esc quit"
+	case phaseWaiting:
+		return "o open browser • q quit"
+	case phaseDone:
+		return "↑↓/pgup/pgdn scroll • r run again • q quit"
+	case phaseFailed:
+		return "r retry • q quit"
+	default:
+		return "q quit"
+	}
+}
+
+func (m *Model) syncViewport() {
+	m.viewport.Width = m.width
+	h := m.height - lipgloss.Height(m.headerView()) - 1
+	if h < 3 {
+		h = 3
+	}
+	m.viewport.Height = h
+	m.viewport.SetContent(m.resultView())
+}
+
+func (m Model) contentWidth() int {
+	if m.width <= 0 {
+		return 100
+	}
+	return m.width
+}
+
+func kv(k, v string) string {
+	if v == "" {
+		v = labelStyle.Render("—")
+	}
+	return labelStyle.Render(k) + " " + v
+}
+
+func prettyJSON(v any) string {
+	out, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err.Error()
+	}
+	return string(out)
+}
+
+func truncate(s string, n int) string {
+	if n < 2 {
+		n = 2
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func wrap(s string, width int) string {
+	return lipgloss.NewStyle().Width(width).Render(s)
+}

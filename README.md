@@ -1,0 +1,41 @@
+# OAuth Device Flow Tester
+
+A terminal UI for testing the OAuth 2.0 Device Authorization Grant ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)) against an OpenID Connect provider.
+
+It reads the provider's discovery document, requests a device code, shows the user code and verification URL, polls the token endpoint (handling `authorization_pending` and `slow_down`), then shows the token response, decoded JWT claims, and the userinfo response.
+
+## Setup
+
+```sh
+cp .env.template .env   # optional; fill in what you have
+go run .
+```
+
+Settings come from `.env`, then the process environment (environment wins). Any of these left empty is prompted for at startup:
+
+| Variable | Notes |
+| --- | --- |
+| `CLIENT_ID` | Required. |
+| `CLIENT_SECRET` | Leave blank at the prompt for a public client. |
+| `OPENID_DISCOVERY_URL` | Discovery URL or issuer URL; `/.well-known/openid-configuration` is appended when missing. |
+| `SCOPES` | Optional, space-separated. Defaults to `openid profile email`. |
+| `RESOURCE` | Optional, space-separated [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource indicators, sent as `resource` on the device authorization and token requests. |
+
+Flags: `-env PATH` reads a different env file; `-scopes "openid email"` overrides `SCOPES`; `-resource URI` (repeatable) overrides `RESOURCE`.
+
+## Client authentication
+
+With a secret, the client uses `client_secret_basic` unless the provider only advertises `client_secret_post`. Without one, it sends only `client_id`.
+
+## Keys
+
+| Screen | Keys |
+| --- | --- |
+| Prompt | `tab`/`↑↓` move, `enter` next/submit, `esc` quit |
+| Waiting | `o` open the verification URL in a browser, `q` quit |
+| Result | `↑↓`/`pgup`/`pgdn` scroll, `r` run again, `q` quit |
+| Error | `r` retry, `q` quit |
+
+On exit after a successful run, the full token response is printed to stdout as JSON, so `go run . > tokens.json` captures it.
+
+JWT claims are decoded without verifying signatures; this is a testing tool.
