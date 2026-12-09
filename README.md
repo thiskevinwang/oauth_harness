@@ -8,8 +8,12 @@ It reads the provider's discovery document, requests a device code, shows the us
 
 ```sh
 cp .env.template .env   # optional; fill in what you have
-go run .
+task run                # or: go run .
 ```
+
+For other environments, put settings in `.env.staging` or `.env.production` (same keys as `.env.template`) and run `task run:staging` or `task run:production`. The header shows which env file was loaded. All `.env*` files except the template are gitignored.
+
+Other targets: `task test`, `task check` (gofmt, vet, test), `task build`. Pass flags with `task run -- -resource https://api.example.com`.
 
 Settings come from `.env`, then the process environment (environment wins). Any of these left empty is prompted for at startup:
 

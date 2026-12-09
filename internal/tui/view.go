@@ -63,6 +63,11 @@ func (m Model) headerView() string {
 	if m.client != nil && m.client.Discovery.TokenEndpoint != "" {
 		auth = "  " + labelStyle.Render("auth ") + m.client.AuthMethod()
 	}
+	envFile := m.envFile
+	if !m.fileLoaded {
+		envFile = "none (environment only)"
+	}
+	b.WriteString(kv("env file", envFile) + "\n")
 	b.WriteString(kv("client_id", m.cfg.ClientID) + "  " + labelStyle.Render("secret ") + secret + auth + "\n")
 	b.WriteString(kv("discovery", m.cfg.DiscoveryURL) + "\n")
 	b.WriteString(kv("scopes", strings.Join(m.cfg.Scopes, " ")) + "\n")

@@ -1,0 +1,62 @@
+# https://taskfile.dev
+version: '3'
+
+vars:
+  BIN: ./oauth_device_code_harness
+
+tasks:
+  default:
+    desc: List tasks
+    cmds:
+      - task --list
+    silent: true
+
+  build:
+    desc: Build the binary
+    sources:
+      - '**/*.go'
+      - go.mod
+      - go.sum
+    generates:
+      - '{{.BIN}}'
+    cmds:
+      - go build -o {{.BIN}} .
+
+  run:
+    desc: 'Run the tester; pass flags after --, e.g. task run -- -resource https://api.example.com -scopes "profile email"'
+    deps: [build]
+    interactive: true
+    cmds:
+      - '{{.BIN}} {{.CLI_ARGS}}'
+
+  run:staging:
+    desc: Run the tester with .env.staging; pass flags after --
+    interactive: true
+    preconditions:
+      - sh: test -f .env.staging
+        msg: .env.staging not found; copy .env.template to .env.staging and fill it in
+    cmds:
+      - task: build
+      - '{{.BIN}} -env .env.staging {{.CLI_ARGS}}'
+
+  run:production:
+    desc: Run the tester with .env.production; pass flags after --
+    interactive: true
+    preconditions:
+      - sh: test -f .env.production
+        msg: .env.production not found; copy .env.template to .env.production and fill it in
+    cmds:
+      - task: build
+      - '{{.BIN}} -env .env.production {{.CLI_ARGS}}'
+
+  test:
+    desc: Run unit tests
+    cmds:
+      - go test ./...
+
+  check:
+    desc: Check formatting, vet, and test
+    cmds:
+      - test -z "$(gofmt -l .)" || (gofmt -l . && echo "gofmt needed" && exit 1)
+      - go vet ./...
+      - task: test
