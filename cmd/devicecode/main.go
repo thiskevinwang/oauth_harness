@@ -1,5 +1,5 @@
-// Command oauth_harness is a terminal UI for testing the OAuth 2.0
-// Device Authorization Grant (RFC 8628) against an OpenID Connect provider.
+// Command devicecode is a terminal UI for testing the OAuth 2.0 Device
+// Authorization Grant (RFC 8628) against an OpenID Connect provider.
 package main
 
 import (

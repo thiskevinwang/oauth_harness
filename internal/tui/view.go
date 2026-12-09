@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/thiskevinwang/oauth_harness/internal/deviceflow"
+	"github.com/thiskevinwang/oauth_harness/oauth"
 )
 
 var (
@@ -60,7 +60,7 @@ func (m Model) headerView() string {
 		secret = "set"
 	}
 	auth := ""
-	if m.client != nil && m.client.Discovery.TokenEndpoint != "" {
+	if m.client != nil && m.client.Metadata.TokenEndpoint != "" {
 		auth = "  " + labelStyle.Render("auth ") + m.client.AuthMethod()
 	}
 	envFile := m.envFile
@@ -224,7 +224,7 @@ func (m Model) resultView() string {
 			return
 		}
 		b.WriteString(headStyle.Render(title) + labelStyle.Render("  (signature not verified)") + "\n")
-		claims, err := deviceflow.DecodeJWTClaims(jwt)
+		claims, err := oauth.DecodeJWTClaims(jwt)
 		if err != nil {
 			b.WriteString(labelStyle.Render(err.Error()+", likely an opaque token") + "\n\n")
 			return
@@ -233,6 +233,7 @@ func (m Model) resultView() string {
 	}
 	writeClaims("ID token claims", tok.IDToken)
 	writeClaims("Access token claims", tok.AccessToken)
+	b.WriteString(m.introspectionView())
 
 	switch {
 	case m.userInfoErr != nil:
@@ -246,6 +247,36 @@ func (m Model) resultView() string {
 	return b.String()
 }
 
+// introspectionView renders the access token introspection section, or ""
+// when the provider has no introspection endpoint.
+func (m Model) introspectionView() string {
+	if !m.canIntrospect() {
+		return ""
+	}
+	w := m.contentWidth()
+	var b strings.Builder
+	b.WriteString(headStyle.Render("Access token introspection") + labelStyle.Render("  (RFC 7662)") + "\n")
+	switch {
+	case m.introspecting:
+		b.WriteString(labelStyle.Render("Introspecting…") + "\n")
+	case m.introspectionErr != nil:
+		b.WriteString(errStyle.Render(wrap(m.introspectionErr.Error(), w)) + "\n")
+		if m.cfg.ClientSecret == "" {
+			b.WriteString(labelStyle.Render(wrap("This is a public client. Introspection endpoints usually require client credentials; Clerk's accepts only HTTP Basic with a client secret.", w)) + "\n")
+		}
+	case m.introspection != nil:
+		if m.introspection.Active {
+			b.WriteString(okStyle.Render("✓ active") + "\n")
+		} else {
+			b.WriteString(errStyle.Render("✗ inactive") + "\n")
+		}
+		b.WriteString(prettyJSON(m.introspection.Raw) + "\n")
+	default:
+		b.WriteString(labelStyle.Render(wrap("Press i to send the access token to "+m.client.Metadata.IntrospectionEndpoint, w)) + "\n")
+	}
+	return b.String() + "\n"
+}
+
 func (m Model) helpText() string {
 	logKey := "W verbose log"
 	if m.verbose {
@@ -257,7 +288,11 @@ func (m Model) helpText() string {
 	case phaseWaiting:
 		return "o open browser • " + logKey + " • q quit"
 	case phaseDone:
-		return "↑↓/pgup/pgdn scroll • r run again • " + logKey + " • q quit"
+		introspectKey := ""
+		if m.canIntrospect() {
+			introspectKey = "i introspect • "
+		}
+		return "↑↓/pgup/pgdn scroll • " + introspectKey + "r run again • " + logKey + " • q quit"
 	case phaseFailed:
 		return "r retry • " + logKey + " • q quit"
 	default:

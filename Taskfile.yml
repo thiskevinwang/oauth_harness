@@ -2,7 +2,7 @@
 version: '3'
 
 vars:
-  BIN: ./oauth_harness
+  BIN: ./bin/devicecode
 
 tasks:
   default:
@@ -20,7 +20,7 @@ tasks:
     generates:
       - '{{.BIN}}'
     cmds:
-      - go build -o {{.BIN}} .
+      - go build -o {{.BIN}} ./cmd/devicecode
 
   run:
     desc: 'Run the tester; pass flags after --, e.g. task run -- -resource https://api.example.com -scopes "profile email"'
