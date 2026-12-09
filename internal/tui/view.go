@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/thiskevinwang/oauth_device_code_harness/internal/deviceflow"
+	"github.com/thiskevinwang/oauth_harness/internal/deviceflow"
 )
 
 var (

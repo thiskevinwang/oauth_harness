@@ -1,5 +1,5 @@
 .env
 .env.*
 !.env.template
-/oauth_device_code_harness
+/oauth_harness
 /.task/

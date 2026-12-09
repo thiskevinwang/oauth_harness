@@ -1,4 +1,4 @@
-module github.com/thiskevinwang/oauth_device_code_harness
+module github.com/thiskevinwang/oauth_harness
 
 go 1.27.0
 

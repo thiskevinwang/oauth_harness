@@ -1,4 +1,4 @@
-// Command oauth_device_code_harness is a terminal UI for testing the OAuth 2.0
+// Command oauth_harness is a terminal UI for testing the OAuth 2.0
 // Device Authorization Grant (RFC 8628) against an OpenID Connect provider.
 package main
 
@@ -11,8 +11,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/thiskevinwang/oauth_device_code_harness/internal/config"
-	"github.com/thiskevinwang/oauth_device_code_harness/internal/tui"
+	"github.com/thiskevinwang/oauth_harness/internal/config"
+	"github.com/thiskevinwang/oauth_harness/internal/tui"
 )
 
 func main() {

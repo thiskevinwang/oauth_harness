@@ -19,8 +19,8 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/thiskevinwang/oauth_device_code_harness/internal/config"
-	"github.com/thiskevinwang/oauth_device_code_harness/internal/deviceflow"
+	"github.com/thiskevinwang/oauth_harness/internal/config"
+	"github.com/thiskevinwang/oauth_harness/internal/deviceflow"
 )
 
 const (
