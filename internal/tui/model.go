@@ -60,22 +60,24 @@ type (
 		err       error
 	}
 	deviceCodeMsg struct {
-		auth deviceflow.DeviceAuthorization
-		err  error
+		auth     deviceflow.DeviceAuthorization
+		exchange deviceflow.Exchange
+		err      error
 	}
 	pollTickMsg   struct{ gen int }
 	pollResultMsg struct {
-		gen   int
-		token deviceflow.Token
-		err   error
+		gen      int
+		token    deviceflow.Token
+		exchange deviceflow.Exchange
+		err      error
 	}
 	userInfoMsg struct {
-		info map[string]any
-		err  error
+		info     map[string]any
+		exchange deviceflow.Exchange
+		err      error
 	}
-	clockMsg    struct{ gen int }
-	exchangeMsg deviceflow.Exchange
-	browserMsg  struct{ err error }
+	clockMsg   struct{ gen int }
+	browserMsg struct{ err error }
 )
 
 // Model is the root Bubble Tea model.
@@ -89,9 +91,8 @@ type Model struct {
 	focus   int
 	formErr string
 
-	client    *deviceflow.Client
-	exchanges chan deviceflow.Exchange
-	gen       int
+	client *deviceflow.Client
+	gen    int
 
 	auth      deviceflow.DeviceAuthorization
 	expiresAt time.Time
@@ -123,7 +124,6 @@ func New(cfg config.Config, envFile string, fileLoaded bool) Model {
 		cfg:        cfg,
 		envFile:    envFile,
 		fileLoaded: fileLoaded,
-		exchanges:  make(chan deviceflow.Exchange, 64),
 		spinner:    sp,
 		viewport:   viewport.New(80, 20),
 	}
@@ -169,7 +169,7 @@ func (m Model) Token() *deviceflow.Token { return m.token }
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.spinner.Tick, m.waitForExchange()}
+	cmds := []tea.Cmd{m.spinner.Tick}
 	if m.phase == phaseForm {
 		cmds = append(cmds, textinput.Blink)
 	} else {
@@ -194,13 +194,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
 
-	case exchangeMsg:
-		m.appendExchange(deviceflow.Exchange(msg))
-		if m.phase == phaseDone {
-			m.syncViewport()
-		}
-		return m, m.waitForExchange()
-
 	case discoveredMsg:
 		m.appendExchange(msg.exchange)
 		if msg.err != nil {
@@ -215,6 +208,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.requestDeviceCode()
 
 	case deviceCodeMsg:
+		m.appendExchange(msg.exchange)
 		if msg.err != nil {
 			return m.fail("device authorization", msg.err), nil
 		}
@@ -245,9 +239,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.gen || m.phase != phaseWaiting {
 			return m, nil
 		}
+		m.appendExchange(msg.exchange)
 		return m.handlePollResult(msg)
 
 	case userInfoMsg:
+		m.appendExchange(msg.exchange)
 		m.userInfo, m.userInfoErr = msg.info, msg.err
 		m.phase = phaseDone
 		m.syncViewport()
@@ -428,6 +424,9 @@ func (m *Model) addLog(format string, args ...any) {
 }
 
 func (m *Model) appendExchange(ex deviceflow.Exchange) {
+	if ex.Method == "" {
+		return // The call failed before sending a request.
+	}
 	result := fmt.Sprintf("%d", ex.Status)
 	var oe *deviceflow.OAuthError
 	switch {
@@ -454,14 +453,21 @@ func (m Model) verificationURL() string {
 
 func (m *Model) configureClient() {
 	m.cfg.DiscoveryURL = config.NormalizeDiscoveryURL(m.cfg.DiscoveryURL)
-	exchanges := m.exchanges
 	m.client = &deviceflow.Client{
 		HTTP:         &http.Client{Timeout: requestTimeout},
 		ClientID:     m.cfg.ClientID,
 		ClientSecret: m.cfg.ClientSecret,
 		Resources:    m.cfg.Resources,
-		OnExchange:   func(ex deviceflow.Exchange) { exchanges <- ex },
 	}
+}
+
+// traced returns a copy of the client that records its HTTP exchange in ex,
+// so a command can return the exchange in the same message as its result.
+// Every client method makes one request.
+func (m Model) traced(ex *deviceflow.Exchange) *deviceflow.Client {
+	c := *m.client
+	c.OnExchange = func(e deviceflow.Exchange) { *ex = e }
+	return &c
 }
 
 func (m Model) discover() tea.Cmd {
@@ -480,12 +486,13 @@ func (m Model) discover() tea.Cmd {
 }
 
 func (m Model) requestDeviceCode() tea.Cmd {
-	client, scopes := m.client, m.cfg.Scopes
+	var ex deviceflow.Exchange
+	client, scopes := m.traced(&ex), m.cfg.Scopes
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		auth, err := client.RequestDeviceCode(ctx, scopes)
-		return deviceCodeMsg{auth: auth, err: err}
+		return deviceCodeMsg{auth: auth, exchange: ex, err: err}
 	}
 }
 
@@ -495,33 +502,30 @@ func (m Model) schedulePoll() tea.Cmd {
 }
 
 func (m Model) poll() tea.Cmd {
-	client, gen, code := m.client, m.gen, m.auth.DeviceCode
+	var ex deviceflow.Exchange
+	client, gen, code := m.traced(&ex), m.gen, m.auth.DeviceCode
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		tok, err := client.PollToken(ctx, code)
-		return pollResultMsg{gen: gen, token: tok, err: err}
+		return pollResultMsg{gen: gen, token: tok, exchange: ex, err: err}
 	}
 }
 
 func (m Model) fetchUserInfo(accessToken string) tea.Cmd {
-	client := m.client
+	var ex deviceflow.Exchange
+	client := m.traced(&ex)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		info, err := client.UserInfo(ctx, accessToken)
-		return userInfoMsg{info: info, err: err}
+		return userInfoMsg{info: info, exchange: ex, err: err}
 	}
 }
 
 func (m Model) clock() tea.Cmd {
 	gen := m.gen
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return clockMsg{gen: gen} })
-}
-
-func (m Model) waitForExchange() tea.Cmd {
-	ch := m.exchanges
-	return func() tea.Msg { return exchangeMsg(<-ch) }
 }
 
 func openBrowser(url string) tea.Cmd {
