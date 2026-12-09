@@ -36,9 +36,11 @@ With a secret, the client uses `client_secret_basic` unless the provider only ad
 | Screen | Keys |
 | --- | --- |
 | Prompt | `tab`/`↑↓` move, `enter` next/submit, `esc` quit |
-| Waiting | `o` open the verification URL in a browser, `W` toggle verbose log, `q` quit |
-| Result | `↑↓`/`pgup`/`pgdn` scroll, `i` introspect the access token, `r` run again, `W` toggle verbose log, `q` quit |
-| Error | `r` retry, `W` toggle verbose log, `q` quit |
+| Waiting | `o` open the verification URL in a browser, `c` copy, `W` toggle verbose log, `q` quit |
+| Result | `↑↓`/`pgup`/`pgdn` scroll, `i` introspect the access token, `r` run again, `c` copy, `W` toggle verbose log, `q` quit |
+| Error | `r` retry, `c` copy, `W` toggle verbose log, `q` quit |
+
+`c` copies the screen to the clipboard as plain text: the header, the results or status, and the whole log, without the key help. Values cut to the terminal width stay cut, so copy tokens from the stdout output instead.
 
 The verbose log wraps long lines and lists each request's query and form parameters and its `Authorization` scheme. `client_secret` and credentials are redacted; `device_code` is shown.
 
