@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,11 +34,11 @@ func (m Model) View() string {
 	}
 	body := m.bodyView()
 	// Show as many recent log lines as fit below the body.
-	logLines := len(m.log)
+	logLines := -1
 	if m.height > 0 {
 		// 2 blank separator lines and 1 log heading line.
 		used := lipgloss.Height(header) + lipgloss.Height(body) + lipgloss.Height(help) + 3
-		logLines = min(logLines, max(m.height-used, 0))
+		logLines = max(m.height-used, 0)
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, "", m.logView(logLines), "", help)
 }
@@ -113,10 +114,10 @@ func (m Model) formView() string {
 func (m Model) waitingView() string {
 	var b strings.Builder
 	b.WriteString("Open this URL and enter the code:\n\n")
-	b.WriteString("  " + accentStyle.Render(m.auth.VerificationURI) + "\n\n")
+	b.WriteString(accentStyle.Render(indent(m.auth.VerificationURI, 2, m.contentWidth())) + "\n\n")
 	b.WriteString(codeStyle.Render(m.auth.UserCode) + "\n\n")
 	if m.auth.VerificationURIComplete != "" {
-		b.WriteString(labelStyle.Render("Or open the prefilled URL:") + "\n  " + m.auth.VerificationURIComplete + "\n\n")
+		b.WriteString(labelStyle.Render("Or open the prefilled URL:") + "\n" + indent(m.auth.VerificationURIComplete, 2, m.contentWidth()) + "\n\n")
 	}
 	remaining := m.expiresIn()
 	if remaining < 0 {
@@ -132,17 +133,39 @@ func (m Model) waitingView() string {
 	return b.String()
 }
 
-// logView renders the last n log entries under a heading.
-func (m Model) logView(n int) string {
-	if n <= 0 || len(m.log) == 0 {
+// logView renders the newest log entries that fit in maxLines lines under a
+// heading. A negative maxLines shows every entry. In verbose mode entries
+// wrap and include their details; otherwise each is cut to one line.
+func (m Model) logView(maxLines int) string {
+	if maxLines == 0 || len(m.log) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString(headStyle.Render("Log") + "\n")
-	for _, line := range m.log[max(len(m.log)-n, 0):] {
-		b.WriteString(labelStyle.Render(truncate(line, m.contentWidth())) + "\n")
+	w := m.contentWidth()
+	var blocks []string
+	used := 0
+	for i := len(m.log) - 1; i >= 0; i-- {
+		e := m.log[i]
+		var lines []string
+		if m.verbose {
+			lines = append(lines, strings.Split(indent(e.text, 0, w), "\n")...)
+			for _, d := range e.details {
+				lines = append(lines, strings.Split(indent(d, 4, w), "\n")...)
+			}
+		} else {
+			lines = []string{truncate(e.text, w)}
+		}
+		if maxLines >= 0 && used+len(lines) > maxLines {
+			if len(blocks) == 0 {
+				// Show the start of the newest entry rather than nothing.
+				blocks = append(blocks, strings.Join(lines[:maxLines], "\n"))
+			}
+			break
+		}
+		used += len(lines)
+		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	slices.Reverse(blocks)
+	return headStyle.Render("Log") + "\n" + labelStyle.Render(strings.Join(blocks, "\n"))
 }
 
 // resultView renders the scrollable content of the done phase.
@@ -195,23 +218,27 @@ func (m Model) resultView() string {
 		b.WriteString(headStyle.Render("Userinfo") + "\n" + prettyJSON(m.userInfo) + "\n\n")
 	}
 
-	b.WriteString(m.logView(len(m.log)) + "\n\n")
+	b.WriteString(m.logView(-1) + "\n\n")
 	b.WriteString(labelStyle.Render("The full token response is printed to stdout on exit."))
 	return b.String()
 }
 
 func (m Model) helpText() string {
+	logKey := "W verbose log"
+	if m.verbose {
+		logKey = "W compact log"
+	}
 	switch m.phase {
 	case phaseForm:
 		return "tab/↑↓ move • enter next/submit • esc quit"
 	case phaseWaiting:
-		return "o open browser • q quit"
+		return "o open browser • " + logKey + " • q quit"
 	case phaseDone:
-		return "↑↓/pgup/pgdn scroll • r run again • q quit"
+		return "↑↓/pgup/pgdn scroll • r run again • " + logKey + " • q quit"
 	case phaseFailed:
-		return "r retry • q quit"
+		return "r retry • " + logKey + " • q quit"
 	default:
-		return "q quit"
+		return logKey + " • q quit"
 	}
 }
 
@@ -260,4 +287,21 @@ func truncate(s string, n int) string {
 
 func wrap(s string, width int) string {
 	return lipgloss.NewStyle().Width(width).Render(s)
+}
+
+// indent hard-wraps s to width, including inside long words such as URLs,
+// and prefixes every line with n spaces.
+func indent(s string, n, width int) string {
+	inner := max(width-n, 10)
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		r := []rune(line)
+		for len(r) > inner {
+			out = append(out, string(r[:inner]))
+			r = r[inner:]
+		}
+		out = append(out, string(r))
+	}
+	pad := strings.Repeat(" ", n)
+	return pad + strings.Join(out, "\n"+pad)
 }

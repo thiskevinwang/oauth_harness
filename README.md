@@ -32,9 +32,11 @@ With a secret, the client uses `client_secret_basic` unless the provider only ad
 | Screen | Keys |
 | --- | --- |
 | Prompt | `tab`/`↑↓` move, `enter` next/submit, `esc` quit |
-| Waiting | `o` open the verification URL in a browser, `q` quit |
-| Result | `↑↓`/`pgup`/`pgdn` scroll, `r` run again, `q` quit |
-| Error | `r` retry, `q` quit |
+| Waiting | `o` open the verification URL in a browser, `W` toggle verbose log, `q` quit |
+| Result | `↑↓`/`pgup`/`pgdn` scroll, `r` run again, `W` toggle verbose log, `q` quit |
+| Error | `r` retry, `W` toggle verbose log, `q` quit |
+
+The verbose log wraps long lines and lists each request's query and form parameters and its `Authorization` scheme. `client_secret` and credentials are redacted; `device_code` is shown.
 
 On exit after a successful run, the full token response is printed to stdout as JSON, so `go run . > tokens.json` captures it.
 

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -24,7 +26,7 @@ import (
 const (
 	requestTimeout = 30 * time.Second
 	slowDownStep   = 5 * time.Second // RFC 8628 §3.5.
-	maxLogLines    = 8
+	maxLogEntries  = 30
 )
 
 type phase int
@@ -107,7 +109,8 @@ type Model struct {
 	failStage string
 	failErr   error
 
-	log      []string
+	log      []logEntry
+	verbose  bool
 	spinner  spinner.Model
 	viewport viewport.Model
 	width    int
@@ -267,6 +270,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" {
 		return m, tea.Quit
 	}
+	if msg.String() == "W" && m.phase != phaseForm {
+		m.verbose = !m.verbose
+		m.syncViewport()
+		return m, nil
+	}
 
 	switch m.phase {
 	case phaseForm:
@@ -415,11 +423,21 @@ func (m Model) fail(stage string, err error) Model {
 	return m
 }
 
+// logEntry is one log line. details are shown only in verbose mode.
+type logEntry struct {
+	text    string
+	details []string
+}
+
 func (m *Model) addLog(format string, args ...any) {
-	line := time.Now().Format("15:04:05") + "  " + fmt.Sprintf(format, args...)
-	m.log = append(m.log, line)
-	if len(m.log) > maxLogLines {
-		m.log = m.log[len(m.log)-maxLogLines:]
+	m.addEntry(logEntry{text: fmt.Sprintf(format, args...)})
+}
+
+func (m *Model) addEntry(e logEntry) {
+	e.text = time.Now().Format("15:04:05") + "  " + e.text
+	m.log = append(m.log, e)
+	if len(m.log) > maxLogEntries {
+		m.log = m.log[len(m.log)-maxLogEntries:]
 	}
 }
 
@@ -435,7 +453,34 @@ func (m *Model) appendExchange(ex deviceflow.Exchange) {
 	case ex.Err != nil:
 		result = ex.Err.Error()
 	}
-	m.addLog("%-4s %s → %s (%dms)", ex.Method, ex.URL, strings.TrimSpace(result), ex.Duration.Milliseconds())
+	m.addEntry(logEntry{
+		text:    fmt.Sprintf("%-4s %s → %s (%dms)", ex.Method, ex.URL, strings.TrimSpace(result), ex.Duration.Milliseconds()),
+		details: exchangeDetails(ex),
+	})
+}
+
+// exchangeDetails lists a request's query parameters, form parameters, and
+// Authorization scheme, one per line.
+func exchangeDetails(ex deviceflow.Exchange) []string {
+	var lines []string
+	if u, err := url.Parse(ex.URL); err == nil {
+		lines = append(lines, paramLines("query", u.Query())...)
+	}
+	lines = append(lines, paramLines("form ", ex.Form)...)
+	if ex.AuthScheme != "" {
+		lines = append(lines, fmt.Sprintf("auth   Authorization: %s %s", ex.AuthScheme, deviceflow.Redacted))
+	}
+	return lines
+}
+
+func paramLines(kind string, vs url.Values) []string {
+	var lines []string
+	for _, k := range slices.Sorted(maps.Keys(vs)) {
+		for _, v := range vs[k] {
+			lines = append(lines, fmt.Sprintf("%s  %s=%s", kind, k, v))
+		}
+	}
+	return lines
 }
 
 func (m Model) expiresIn() time.Duration {

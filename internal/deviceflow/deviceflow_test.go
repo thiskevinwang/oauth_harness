@@ -169,6 +169,33 @@ func TestFlow(t *testing.T) {
 	}
 }
 
+func TestExchangeRecordsRedactedForm(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": ErrAuthorizationPending})
+	}))
+	defer srv.Close()
+	var got Exchange
+	c := &Client{
+		HTTP: srv.Client(), ClientID: "id", ClientSecret: "s3cret",
+		Discovery:  Discovery{TokenEndpoint: srv.URL, TokenEndpointAuthMethodsSupported: []string{"client_secret_post"}},
+		Resources:  []string{"https://api.example.com"},
+		OnExchange: func(ex Exchange) { got = ex },
+	}
+	_, _ = c.PollToken(context.Background(), "dev")
+	if got.Form.Get("client_secret") != Redacted {
+		t.Errorf("client_secret = %q, want %q", got.Form.Get("client_secret"), Redacted)
+	}
+	if got.Form.Get("resource") != "https://api.example.com" || got.Form.Get("device_code") != "dev" {
+		t.Errorf("Form = %v, want resource and device_code", got.Form)
+	}
+
+	c.Discovery.TokenEndpointAuthMethodsSupported = nil
+	_, _ = c.PollToken(context.Background(), "dev")
+	if got.AuthScheme != "Basic" || got.Form.Has("client_secret") {
+		t.Errorf("AuthScheme = %q, Form = %v, want Basic without client_secret", got.AuthScheme, got.Form)
+	}
+}
+
 func TestDiscoverRequiresDeviceEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"token_endpoint": "https://x/token"})

@@ -91,12 +91,20 @@ func ErrorCode(err error) string {
 
 // Exchange records one HTTP round trip for display.
 type Exchange struct {
-	Method   string
-	URL      string
-	Status   int
-	Duration time.Duration
-	Err      error
+	Method string
+	URL    string
+	// Form is the request body sent, with client_secret redacted.
+	Form url.Values
+	// AuthScheme is the Authorization header's scheme, such as "Basic" or
+	// "Bearer", or "" when the header was not sent.
+	AuthScheme string
+	Status     int
+	Duration   time.Duration
+	Err        error
 }
+
+// Redacted replaces secret values in display output.
+const Redacted = "[redacted]"
 
 // Client talks to the provider's endpoints.
 type Client struct {
@@ -221,7 +229,7 @@ func (c *Client) UserInfo(ctx context.Context, accessToken string) (map[string]a
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	body, err := c.do(req)
+	body, err := c.do(req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -252,12 +260,17 @@ func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values)
 		creds := url.QueryEscape(c.ClientID) + ":" + url.QueryEscape(c.ClientSecret)
 		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(creds)))
 	}
-	return c.do(req)
+	return c.do(req, form)
 }
 
-func (c *Client) do(req *http.Request) ([]byte, error) {
+// do sends req and returns the body of a 2xx response. form is the request
+// body, recorded for display.
+func (c *Client) do(req *http.Request, form url.Values) ([]byte, error) {
 	start := time.Now()
-	ex := Exchange{Method: req.Method, URL: req.URL.String()}
+	ex := Exchange{Method: req.Method, URL: req.URL.String(), Form: redactForm(form)}
+	if scheme, _, ok := strings.Cut(req.Header.Get("Authorization"), " "); ok {
+		ex.AuthScheme = scheme
+	}
 	defer func() {
 		ex.Duration = time.Since(start)
 		if c.OnExchange != nil {
@@ -284,6 +297,22 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 		return nil, oe
 	}
 	return body, nil
+}
+
+func redactForm(form url.Values) url.Values {
+	if form == nil {
+		return nil
+	}
+	out := make(url.Values, len(form))
+	for k, vs := range form {
+		out[k] = slices.Clone(vs)
+		if k == "client_secret" {
+			for i := range out[k] {
+				out[k][i] = Redacted
+			}
+		}
+	}
+	return out
 }
 
 // DecodeJWTClaims returns the payload of a JWT without verifying its
