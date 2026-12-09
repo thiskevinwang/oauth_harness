@@ -427,6 +427,9 @@ func (m Model) fail(stage string, err error) Model {
 type logEntry struct {
 	text    string
 	details []string
+	// status is the HTTP status of a request entry, or 0 for other entries
+	// and requests that got no response.
+	status int
 }
 
 func (m *Model) addLog(format string, args ...any) {
@@ -456,6 +459,7 @@ func (m *Model) appendExchange(ex deviceflow.Exchange) {
 	m.addEntry(logEntry{
 		text:    fmt.Sprintf("%-4s %s → %s (%dms)", ex.Method, ex.URL, strings.TrimSpace(result), ex.Duration.Milliseconds()),
 		details: exchangeDetails(ex),
+		status:  ex.Status,
 	})
 }
 

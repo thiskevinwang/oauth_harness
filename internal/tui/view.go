@@ -145,14 +145,19 @@ func (m Model) logView(maxLines int) string {
 	used := 0
 	for i := len(m.log) - 1; i >= 0; i-- {
 		e := m.log[i]
+		style := statusStyle(e.status)
 		var lines []string
 		if m.verbose {
-			lines = append(lines, strings.Split(indent(e.text, 0, w), "\n")...)
+			for _, l := range strings.Split(indent(e.text, 0, w), "\n") {
+				lines = append(lines, style.Render(l))
+			}
 			for _, d := range e.details {
-				lines = append(lines, strings.Split(indent(d, 4, w), "\n")...)
+				for _, l := range strings.Split(indent(d, 4, w), "\n") {
+					lines = append(lines, labelStyle.Render(l))
+				}
 			}
 		} else {
-			lines = []string{truncate(e.text, w)}
+			lines = []string{style.Render(truncate(e.text, w))}
 		}
 		if maxLines >= 0 && used+len(lines) > maxLines {
 			if len(blocks) == 0 {
@@ -165,7 +170,20 @@ func (m Model) logView(maxLines int) string {
 		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
 	slices.Reverse(blocks)
-	return headStyle.Render("Log") + "\n" + labelStyle.Render(strings.Join(blocks, "\n"))
+	return headStyle.Render("Log") + "\n" + strings.Join(blocks, "\n")
+}
+
+// statusStyle colors request log lines by HTTP status class: 2xx green,
+// 4xx and 5xx red. Other entries stay faint.
+func statusStyle(status int) lipgloss.Style {
+	switch {
+	case status >= 200 && status < 300:
+		return okStyle
+	case status >= 400 && status < 600:
+		return errStyle
+	default:
+		return labelStyle
+	}
 }
 
 // resultView renders the scrollable content of the done phase.
