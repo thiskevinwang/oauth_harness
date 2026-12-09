@@ -8,7 +8,7 @@ It reads the provider's discovery document, requests a device code, shows the us
 
 ```sh
 cp .env.template .env   # optional; fill in what you have
-task run                # or: go run .
+task run                # or: go run ./cmd/devicecode
 ```
 
 For other environments, put settings in `.env.staging` or `.env.production` (same keys as `.env.template`) and run `task run:staging` or `task run:production`. The header shows which env file was loaded. All `.env*` files except the template are gitignored.
@@ -37,11 +37,17 @@ With a secret, the client uses `client_secret_basic` unless the provider only ad
 | --- | --- |
 | Prompt | `tab`/`↑↓` move, `enter` next/submit, `esc` quit |
 | Waiting | `o` open the verification URL in a browser, `W` toggle verbose log, `q` quit |
-| Result | `↑↓`/`pgup`/`pgdn` scroll, `r` run again, `W` toggle verbose log, `q` quit |
+| Result | `↑↓`/`pgup`/`pgdn` scroll, `i` introspect the access token, `r` run again, `W` toggle verbose log, `q` quit |
 | Error | `r` retry, `W` toggle verbose log, `q` quit |
 
 The verbose log wraps long lines and lists each request's query and form parameters and its `Authorization` scheme. `client_secret` and credentials are redacted; `device_code` is shown.
 
-On exit after a successful run, the full token response is printed to stdout as JSON, so `go run . > tokens.json` captures it.
+On exit after a successful run, the full token response is printed to stdout as JSON, so `go run ./cmd/devicecode > tokens.json` captures it.
 
 JWT claims are decoded without verifying signatures; this is a testing tool.
+
+## Token introspection
+
+When the discovery document lists an `introspection_endpoint`, `i` on the result screen sends the access token there ([RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)) with `token_type_hint=access_token` and shows the response. This is how a resource server checks an opaque token, such as a Clerk OAuth access token. Press `i` again to recheck, for example after revoking the token. Resource indicators are not sent.
+
+Clerk's endpoint (`/oauth/token_info`) accepts only HTTP Basic client credentials, so introspection needs `CLIENT_SECRET`. A public client gets `401 request_unauthorized`.

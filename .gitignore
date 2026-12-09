@@ -1,5 +1,5 @@
 .env
 .env.*
 !.env.template
-/oauth_harness
+/bin/
 /.task/

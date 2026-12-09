@@ -20,12 +20,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/thiskevinwang/oauth_harness/internal/config"
-	"github.com/thiskevinwang/oauth_harness/internal/deviceflow"
+	"github.com/thiskevinwang/oauth_harness/oauth"
+	"github.com/thiskevinwang/oauth_harness/oauth/devicecode"
 )
 
 const (
 	requestTimeout = 30 * time.Second
-	slowDownStep   = 5 * time.Second // RFC 8628 §3.5.
 	maxLogEntries  = 30
 )
 
@@ -57,25 +57,31 @@ type formInput struct {
 // Messages.
 type (
 	discoveredMsg struct {
-		discovery deviceflow.Discovery
-		exchange  deviceflow.Exchange
+		discovery oauth.Metadata
+		exchange  oauth.Exchange
 		err       error
 	}
 	deviceCodeMsg struct {
-		auth     deviceflow.DeviceAuthorization
-		exchange deviceflow.Exchange
+		auth     devicecode.Authorization
+		exchange oauth.Exchange
 		err      error
 	}
 	pollTickMsg   struct{ gen int }
 	pollResultMsg struct {
 		gen      int
-		token    deviceflow.Token
-		exchange deviceflow.Exchange
+		token    oauth.Token
+		exchange oauth.Exchange
 		err      error
 	}
 	userInfoMsg struct {
 		info     map[string]any
-		exchange deviceflow.Exchange
+		exchange oauth.Exchange
+		err      error
+	}
+	introspectMsg struct {
+		gen      int
+		result   oauth.Introspection
+		exchange oauth.Exchange
 		err      error
 	}
 	clockMsg   struct{ gen int }
@@ -93,18 +99,22 @@ type Model struct {
 	focus   int
 	formErr string
 
-	client *deviceflow.Client
+	client *oauth.Client
 	gen    int
 
-	auth      deviceflow.DeviceAuthorization
+	auth      devicecode.Authorization
 	expiresAt time.Time
 	interval  time.Duration
 	polls     int
 	lastPoll  string
 
-	token       *deviceflow.Token
+	token       *oauth.Token
 	userInfo    map[string]any
 	userInfoErr error
+
+	introspecting    bool
+	introspection    *oauth.Introspection
+	introspectionErr error
 
 	failStage string
 	failErr   error
@@ -168,7 +178,7 @@ func buildInputs(cfg config.Config) []formInput {
 }
 
 // Token returns the token obtained by the flow, or nil.
-func (m Model) Token() *deviceflow.Token { return m.token }
+func (m Model) Token() *oauth.Token { return m.token }
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
@@ -202,9 +212,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m.fail("discovery", msg.err), nil
 		}
-		m.client.Discovery = msg.discovery
+		m.client.Metadata = msg.discovery
 		m.addLog("issuer %s, client auth %s", msg.discovery.Issuer, m.client.AuthMethod())
-		if gts := msg.discovery.GrantTypesSupported; len(gts) > 0 && !slices.Contains(gts, deviceflow.GrantType) {
+		if gts := msg.discovery.GrantTypesSupported; len(gts) > 0 && !slices.Contains(gts, devicecode.GrantType) {
 			m.addLog("warning: grant_types_supported does not list the device_code grant")
 		}
 		m.phase = phaseRequestingCode
@@ -251,6 +261,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.phase = phaseDone
 		m.syncViewport()
 		m.viewport.GotoTop()
+		return m, nil
+
+	case introspectMsg:
+		if msg.gen != m.gen {
+			return m, nil
+		}
+		m.appendExchange(msg.exchange)
+		m.introspecting = false
+		m.introspection, m.introspectionErr = nil, msg.err
+		if msg.err == nil {
+			m.introspection = &msg.result
+		}
+		m.syncViewport()
 		return m, nil
 
 	case browserMsg:
@@ -307,6 +330,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "r":
 			return m.restart()
+		case "i":
+			return m.startIntrospection()
 		}
 		var cmd tea.Cmd
 		m.viewport, cmd = m.viewport.Update(msg)
@@ -371,10 +396,11 @@ func (m Model) submitForm() (tea.Model, tea.Cmd) {
 
 func (m Model) restart() (tea.Model, tea.Cmd) {
 	m.token, m.userInfo, m.userInfoErr = nil, nil, nil
+	m.introspecting, m.introspection, m.introspectionErr = false, nil, nil
 	m.failStage, m.failErr = "", nil
-	m.auth = deviceflow.DeviceAuthorization{}
+	m.auth = devicecode.Authorization{}
 	m.gen++
-	if m.client.Discovery.TokenEndpoint == "" {
+	if m.client.Metadata.TokenEndpoint == "" {
 		m.phase = phaseDiscovering
 		return m, m.discover()
 	}
@@ -385,11 +411,15 @@ func (m Model) restart() (tea.Model, tea.Cmd) {
 
 func (m Model) handlePollResult(msg pollResultMsg) (tea.Model, tea.Cmd) {
 	m.polls++
-	if msg.err == nil {
+	step := devicecode.NextPoll(msg.err, m.interval)
+	switch {
+	case step.Err != nil:
+		return m.fail("polling", step.Err), nil
+	case step.Done:
 		tok := msg.token
 		m.token = &tok
 		m.lastPoll = "token issued"
-		if m.client.Discovery.UserinfoEndpoint == "" || tok.AccessToken == "" {
+		if m.client.Metadata.UserinfoEndpoint == "" || tok.AccessToken == "" {
 			m.phase = phaseDone
 			m.syncViewport()
 			return m, nil
@@ -398,21 +428,30 @@ func (m Model) handlePollResult(msg pollResultMsg) (tea.Model, tea.Cmd) {
 		return m, m.fetchUserInfo(tok.AccessToken)
 	}
 
-	switch deviceflow.ErrorCode(msg.err) {
-	case deviceflow.ErrAuthorizationPending:
-		m.lastPoll = "authorization_pending"
-		return m, m.schedulePoll()
-	case deviceflow.ErrSlowDown:
-		m.interval += slowDownStep
-		m.lastPoll = fmt.Sprintf("slow_down, interval now %s", m.interval)
-		return m, m.schedulePoll()
-	case deviceflow.ErrAccessDenied:
-		return m.fail("polling", fmt.Errorf("the user denied the request: %w", msg.err)), nil
-	case deviceflow.ErrExpiredToken:
-		return m.fail("polling", fmt.Errorf("the device code expired: %w", msg.err)), nil
-	default:
-		return m.fail("polling", msg.err), nil
+	m.lastPoll = oauth.ErrorCode(msg.err)
+	if step.Wait != m.interval {
+		m.lastPoll += fmt.Sprintf(", interval now %s", step.Wait)
 	}
+	m.interval = step.Wait
+	return m, m.schedulePoll()
+}
+
+// canIntrospect reports whether the provider advertises an introspection
+// endpoint and there is an access token to send to it.
+func (m Model) canIntrospect() bool {
+	return m.token != nil && m.token.AccessToken != "" && m.client.Metadata.IntrospectionEndpoint != ""
+}
+
+// startIntrospection sends the access token to the introspection endpoint.
+// Pressing the key again after a response introspects again, which shows a
+// revoked or expired token turning inactive.
+func (m Model) startIntrospection() (tea.Model, tea.Cmd) {
+	if !m.canIntrospect() || m.introspecting {
+		return m, nil
+	}
+	m.introspecting = true
+	m.syncViewport()
+	return m, m.introspect(m.token.AccessToken)
 }
 
 func (m Model) fail(stage string, err error) Model {
@@ -444,12 +483,12 @@ func (m *Model) addEntry(e logEntry) {
 	}
 }
 
-func (m *Model) appendExchange(ex deviceflow.Exchange) {
+func (m *Model) appendExchange(ex oauth.Exchange) {
 	if ex.Method == "" {
 		return // The call failed before sending a request.
 	}
 	result := fmt.Sprintf("%d", ex.Status)
-	var oe *deviceflow.OAuthError
+	var oe *oauth.OAuthError
 	switch {
 	case errors.As(ex.Err, &oe):
 		result = fmt.Sprintf("%d %s", oe.Status, oe.Code)
@@ -465,14 +504,14 @@ func (m *Model) appendExchange(ex deviceflow.Exchange) {
 
 // exchangeDetails lists a request's query parameters, form parameters, and
 // Authorization scheme, one per line.
-func exchangeDetails(ex deviceflow.Exchange) []string {
+func exchangeDetails(ex oauth.Exchange) []string {
 	var lines []string
 	if u, err := url.Parse(ex.URL); err == nil {
 		lines = append(lines, paramLines("query", u.Query())...)
 	}
 	lines = append(lines, paramLines("form ", ex.Form)...)
 	if ex.AuthScheme != "" {
-		lines = append(lines, fmt.Sprintf("auth   Authorization: %s %s", ex.AuthScheme, deviceflow.Redacted))
+		lines = append(lines, fmt.Sprintf("auth   Authorization: %s %s", ex.AuthScheme, oauth.Redacted))
 	}
 	return lines
 }
@@ -502,7 +541,7 @@ func (m Model) verificationURL() string {
 
 func (m *Model) configureClient() {
 	m.cfg.DiscoveryURL = config.NormalizeDiscoveryURL(m.cfg.DiscoveryURL)
-	m.client = &deviceflow.Client{
+	m.client = &oauth.Client{
 		HTTP:         &http.Client{Timeout: requestTimeout},
 		ClientID:     m.cfg.ClientID,
 		ClientSecret: m.cfg.ClientSecret,
@@ -512,10 +551,10 @@ func (m *Model) configureClient() {
 
 // traced returns a copy of the client that records its HTTP exchange in ex,
 // so a command can return the exchange in the same message as its result.
-// Every client method makes one request.
-func (m Model) traced(ex *deviceflow.Exchange) *deviceflow.Client {
+// Each call made with the client sends one request.
+func (m Model) traced(ex *oauth.Exchange) *oauth.Client {
 	c := *m.client
-	c.OnExchange = func(e deviceflow.Exchange) { *ex = e }
+	c.OnExchange = func(e oauth.Exchange) { *ex = e }
 	return &c
 }
 
@@ -525,8 +564,8 @@ func (m Model) discover() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		start := time.Now()
-		d, err := deviceflow.Discover(ctx, hc, url)
-		ex := deviceflow.Exchange{Method: http.MethodGet, URL: url, Duration: time.Since(start), Err: err}
+		d, err := oauth.Discover(ctx, hc, url)
+		ex := oauth.Exchange{Method: http.MethodGet, URL: url, Duration: time.Since(start), Err: err}
 		if err == nil {
 			ex.Status = http.StatusOK
 		}
@@ -535,12 +574,12 @@ func (m Model) discover() tea.Cmd {
 }
 
 func (m Model) requestDeviceCode() tea.Cmd {
-	var ex deviceflow.Exchange
+	var ex oauth.Exchange
 	client, scopes := m.traced(&ex), m.cfg.Scopes
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
-		auth, err := client.RequestDeviceCode(ctx, scopes)
+		auth, err := devicecode.Request(ctx, client, scopes)
 		return deviceCodeMsg{auth: auth, exchange: ex, err: err}
 	}
 }
@@ -551,24 +590,35 @@ func (m Model) schedulePoll() tea.Cmd {
 }
 
 func (m Model) poll() tea.Cmd {
-	var ex deviceflow.Exchange
+	var ex oauth.Exchange
 	client, gen, code := m.traced(&ex), m.gen, m.auth.DeviceCode
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
-		tok, err := client.PollToken(ctx, code)
+		tok, err := devicecode.Poll(ctx, client, code)
 		return pollResultMsg{gen: gen, token: tok, exchange: ex, err: err}
 	}
 }
 
 func (m Model) fetchUserInfo(accessToken string) tea.Cmd {
-	var ex deviceflow.Exchange
+	var ex oauth.Exchange
 	client := m.traced(&ex)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
 		info, err := client.UserInfo(ctx, accessToken)
 		return userInfoMsg{info: info, exchange: ex, err: err}
+	}
+}
+
+func (m Model) introspect(token string) tea.Cmd {
+	var ex oauth.Exchange
+	client, gen := m.traced(&ex), m.gen
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		defer cancel()
+		res, err := client.Introspect(ctx, token, oauth.HintAccessToken)
+		return introspectMsg{gen: gen, result: res, exchange: ex, err: err}
 	}
 }
 

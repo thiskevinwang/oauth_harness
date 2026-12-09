@@ -1,4 +1,4 @@
-package deviceflow
+package oauth
 
 import (
 	"context"
@@ -6,59 +6,38 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// fakeProvider serves a discovery document and a device flow whose token
-// endpoint answers pending, then slow_down, then a token.
+// fakeProvider serves a discovery document without a device authorization
+// endpoint, a token endpoint that issues a token for grant_type=test, and a
+// userinfo endpoint.
 func fakeProvider(t *testing.T, authMethods []string, checkAuth func(*http.Request)) *httptest.Server {
 	t.Helper()
-	polls := 0
 	mux := http.NewServeMux()
 	var srv *httptest.Server
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"issuer":                                srv.URL,
-			"device_authorization_endpoint":         srv.URL + "/device",
 			"token_endpoint":                        srv.URL + "/token",
 			"userinfo_endpoint":                     srv.URL + "/userinfo",
 			"token_endpoint_auth_methods_supported": authMethods,
 		})
 	})
-	mux.HandleFunc("POST /device", func(w http.ResponseWriter, r *http.Request) {
-		checkAuth(r)
-		checkResources(t, r)
-		if got := r.PostFormValue("scope"); got != "openid email" {
-			t.Errorf("scope = %q, want %q", got, "openid email")
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"device_code":      "dev-123",
-			"user_code":        "ABCD-EFGH",
-			"verification_uri": srv.URL + "/activate",
-			"expires_in":       600,
-		})
-	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		checkAuth(r)
 		checkResources(t, r)
-		if r.PostFormValue("grant_type") != GrantType || r.PostFormValue("device_code") != "dev-123" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+		if r.PostFormValue("grant_type") != "test" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
 			return
 		}
-		polls++
-		switch polls {
-		case 1:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": ErrAuthorizationPending})
-		case 2:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": ErrSlowDown})
-		default:
-			writeJSON(w, http.StatusOK, map[string]any{
-				"access_token": "at", "token_type": "Bearer", "expires_in": 3600,
-				"id_token": jwt(map[string]any{"sub": "user_1"}), "custom": "kept",
-			})
-		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token": "at", "token_type": "Bearer", "expires_in": 3600,
+			"id_token": jwt(map[string]any{"sub": "user_1"}), "custom": "kept",
+		})
 	})
 	mux.HandleFunc("GET /userinfo", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer at" {
@@ -72,7 +51,7 @@ func fakeProvider(t *testing.T, authMethods []string, checkAuth func(*http.Reque
 	return srv
 }
 
-func TestFlow(t *testing.T) {
+func TestClient(t *testing.T) {
 	const id, secret = "client:1", "s3cr+t"
 	tests := []struct {
 		name        string
@@ -127,31 +106,18 @@ func TestFlow(t *testing.T) {
 			srv := fakeProvider(t, tt.authMethods, func(r *http.Request) { tt.checkAuth(t, r) })
 			ctx := context.Background()
 
-			d, err := Discover(ctx, srv.Client(), srv.URL+"/.well-known/openid-configuration")
+			md, err := Discover(ctx, srv.Client(), srv.URL+"/.well-known/openid-configuration")
 			if err != nil {
 				t.Fatalf("Discover: %v", err)
 			}
-			c := &Client{HTTP: srv.Client(), ClientID: id, ClientSecret: tt.secret, Discovery: d, Resources: wantResources}
+			c := &Client{HTTP: srv.Client(), ClientID: id, ClientSecret: tt.secret, Metadata: md, Resources: wantResources}
 			if got := c.AuthMethod(); got != tt.wantMethod {
 				t.Errorf("AuthMethod = %q, want %q", got, tt.wantMethod)
 			}
 
-			da, err := c.RequestDeviceCode(ctx, []string{"openid", "email"})
+			tok, err := c.Token(ctx, url.Values{"grant_type": {"test"}})
 			if err != nil {
-				t.Fatalf("RequestDeviceCode: %v", err)
-			}
-			if da.UserCode != "ABCD-EFGH" || da.Interval != 5 {
-				t.Errorf("device authorization = %+v, want user code ABCD-EFGH and default interval 5", da)
-			}
-
-			for _, want := range []string{ErrAuthorizationPending, ErrSlowDown} {
-				if _, err := c.PollToken(ctx, da.DeviceCode); ErrorCode(err) != want {
-					t.Fatalf("PollToken error = %v, want %s", err, want)
-				}
-			}
-			tok, err := c.PollToken(ctx, da.DeviceCode)
-			if err != nil {
-				t.Fatalf("PollToken: %v", err)
+				t.Fatalf("Token: %v", err)
 			}
 			if tok.AccessToken != "at" || tok.Raw["custom"] != "kept" {
 				t.Errorf("token = %+v, want access_token at and raw custom field", tok)
@@ -169,41 +135,65 @@ func TestFlow(t *testing.T) {
 	}
 }
 
+func TestTokenError(t *testing.T) {
+	srv := fakeProvider(t, nil, func(*http.Request) {})
+	c := &Client{HTTP: srv.Client(), ClientID: "id", Metadata: Metadata{TokenEndpoint: srv.URL + "/token"}, Resources: wantResources}
+	_, err := c.Token(context.Background(), url.Values{"grant_type": {"other"}})
+	if ErrorCode(err) != "unsupported_grant_type" {
+		t.Fatalf("Token error = %v, want unsupported_grant_type", err)
+	}
+}
+
 func TestExchangeRecordsRedactedForm(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": ErrAuthorizationPending})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 	}))
 	defer srv.Close()
 	var got Exchange
 	c := &Client{
 		HTTP: srv.Client(), ClientID: "id", ClientSecret: "s3cret",
-		Discovery:  Discovery{TokenEndpoint: srv.URL, TokenEndpointAuthMethodsSupported: []string{"client_secret_post"}},
+		Metadata:   Metadata{TokenEndpoint: srv.URL, TokenEndpointAuthMethodsSupported: []string{"client_secret_post"}},
 		Resources:  []string{"https://api.example.com"},
 		OnExchange: func(ex Exchange) { got = ex },
 	}
-	_, _ = c.PollToken(context.Background(), "dev")
+	_, _ = c.Token(context.Background(), url.Values{"code": {"abc"}})
 	if got.Form.Get("client_secret") != Redacted {
 		t.Errorf("client_secret = %q, want %q", got.Form.Get("client_secret"), Redacted)
 	}
-	if got.Form.Get("resource") != "https://api.example.com" || got.Form.Get("device_code") != "dev" {
-		t.Errorf("Form = %v, want resource and device_code", got.Form)
+	if got.Form.Get("resource") != "https://api.example.com" || got.Form.Get("code") != "abc" {
+		t.Errorf("Form = %v, want resource and code", got.Form)
 	}
 
-	c.Discovery.TokenEndpointAuthMethodsSupported = nil
-	_, _ = c.PollToken(context.Background(), "dev")
+	c.Metadata.TokenEndpointAuthMethodsSupported = nil
+	_, _ = c.Token(context.Background(), url.Values{"code": {"abc"}})
 	if got.AuthScheme != "Basic" || got.Form.Has("client_secret") {
 		t.Errorf("AuthScheme = %q, Form = %v, want Basic without client_secret", got.AuthScheme, got.Form)
 	}
 }
 
-func TestDiscoverRequiresDeviceEndpoint(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"token_endpoint": "https://x/token"})
-	}))
-	defer srv.Close()
-	_, err := Discover(context.Background(), srv.Client(), srv.URL)
-	if err == nil || !strings.Contains(err.Error(), "device_authorization_endpoint") {
-		t.Fatalf("Discover error = %v, want missing device_authorization_endpoint", err)
+func TestDiscover(t *testing.T) {
+	tests := []struct {
+		name    string
+		doc     map[string]any
+		wantErr string
+	}{
+		{name: "device endpoint optional", doc: map[string]any{"token_endpoint": "https://x/token"}},
+		{name: "token endpoint required", doc: map[string]any{"issuer": "https://x"}, wantErr: "token_endpoint"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, tt.doc)
+			}))
+			defer srv.Close()
+			_, err := Discover(context.Background(), srv.Client(), srv.URL)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("Discover: %v", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("Discover error = %v, want one mentioning %s", err, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -212,10 +202,10 @@ func TestOAuthErrorNonJSON(t *testing.T) {
 		http.Error(w, "upstream exploded", http.StatusBadGateway)
 	}))
 	defer srv.Close()
-	c := &Client{HTTP: srv.Client(), ClientID: "id", Discovery: Discovery{TokenEndpoint: srv.URL}}
-	_, err := c.PollToken(context.Background(), "dev")
+	c := &Client{HTTP: srv.Client(), ClientID: "id", Metadata: Metadata{TokenEndpoint: srv.URL}}
+	_, err := c.Token(context.Background(), url.Values{})
 	if ErrorCode(err) != "" || !strings.Contains(err.Error(), "HTTP 502") {
-		t.Fatalf("PollToken error = %v, want HTTP 502 without OAuth code", err)
+		t.Fatalf("Token error = %v, want HTTP 502 without OAuth code", err)
 	}
 }
 
@@ -243,4 +233,56 @@ func jwt(claims map[string]any) string {
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
 	return enc(map[string]any{"alg": "none"}) + "." + enc(claims) + ".sig"
+}
+
+func TestIntrospect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, secret, ok := r.BasicAuth(); !ok || id != "id" || secret != "s3cret" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "request_unauthorized"})
+			return
+		}
+		if r.PostFormValue("token_type_hint") != HintAccessToken {
+			t.Errorf("token_type_hint = %q, want %q", r.PostFormValue("token_type_hint"), HintAccessToken)
+		}
+		if r.PostForm.Has("resource") {
+			t.Errorf("resource sent to introspection: %q", r.PostForm["resource"])
+		}
+		switch r.PostFormValue("token") {
+		case "oat_live":
+			writeJSON(w, http.StatusOK, map[string]any{"active": true, "sub": "user_1", "scope": "openid"})
+		case "no_active":
+			writeJSON(w, http.StatusOK, map[string]any{"sub": "user_1"})
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"active": false})
+		}
+	}))
+	defer srv.Close()
+	c := &Client{
+		HTTP: srv.Client(), ClientID: "id", ClientSecret: "s3cret",
+		Metadata:  Metadata{IntrospectionEndpoint: srv.URL},
+		Resources: []string{"https://api.example.com"},
+	}
+	ctx := context.Background()
+
+	in, err := c.Introspect(ctx, "oat_live", HintAccessToken)
+	if err != nil || !in.Active || in.Raw["sub"] != "user_1" {
+		t.Errorf("Introspect active token = %+v, %v", in, err)
+	}
+	in, err = c.Introspect(ctx, "oat_revoked", HintAccessToken)
+	if err != nil || in.Active {
+		t.Errorf("Introspect revoked token = %+v, %v, want inactive", in, err)
+	}
+	if _, err := c.Introspect(ctx, "no_active", HintAccessToken); err == nil || !strings.Contains(err.Error(), "active") {
+		t.Errorf("Introspect without active field error = %v", err)
+	}
+
+	public := &Client{HTTP: srv.Client(), ClientID: "id", Metadata: c.Metadata}
+	if _, err := public.Introspect(ctx, "oat_live", HintAccessToken); ErrorCode(err) != "request_unauthorized" {
+		t.Errorf("Introspect as public client error = %v, want request_unauthorized", err)
+	}
+
+	c.Metadata.IntrospectionEndpoint = ""
+	if _, err := c.Introspect(ctx, "oat_live", ""); err == nil || !strings.Contains(err.Error(), "introspection_endpoint") {
+		t.Errorf("Introspect without endpoint error = %v", err)
+	}
 }
