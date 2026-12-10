@@ -88,7 +88,7 @@ var _ tui.Flow = Flow{}
 // New returns the authorization code flow.
 func New(opts Options) Flow { return Flow{opts: opts} }
 
-func (f Flow) cimd() bool { return f.opts.RedirectURI == "" }
+func (f Flow) usesCIMD() bool { return f.opts.RedirectURI == "" }
 
 // Title implements tui.Flow.
 func (Flow) Title() string { return "OAuth Authorization Code Tester" }
@@ -103,7 +103,7 @@ func (Flow) NeedsClientCredentials() bool { return false }
 // HeaderLines implements tui.Flow.
 func (f Flow) HeaderLines(*tui.Session) []string {
 	client := "registered, public"
-	if f.cimd() {
+	if f.usesCIMD() {
 		client = "client ID metadata document, public"
 	}
 	pkce := "off (-no-pkce)"
@@ -129,7 +129,7 @@ func (f Flow) Start(s *tui.Session) (tui.Flow, tea.Cmd) {
 	if f.ready {
 		return f.authorize(s)
 	}
-	if !f.cimd() {
+	if !f.usesCIMD() {
 		f.ready = true
 		f.redirectURI = f.opts.RedirectURI
 		return f.authorize(s)
@@ -147,7 +147,7 @@ func (f Flow) warn(s *tui.Session) {
 	if ms := md.CodeChallengeMethodsSupported; f.opts.PKCE && len(ms) > 0 && !slices.Contains(ms, authcode.MethodS256) {
 		s.Logf("warning: code_challenge_methods_supported does not list S256")
 	}
-	if f.cimd() && !md.ClientIDMetadataDocumentSupported {
+	if f.usesCIMD() && !md.ClientIDMetadataDocumentSupported {
 		s.Logf("warning: discovery does not advertise client_id_metadata_document_supported")
 	}
 }

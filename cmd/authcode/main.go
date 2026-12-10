@@ -24,8 +24,9 @@ import (
 	"github.com/thiskevinwang/oauth_harness/internal/tui/authcodeui"
 )
 
-// defaultClientName is the CIMD document's client_name until a name is chosen.
-const defaultClientName = "<NAME_PLACEHOLDER>"
+// defaultClientName is the CIMD document's client_name, shown on consent
+// screens.
+const defaultClientName = "OAuth Harness"
 
 func main() {
 	envFile := flag.String("env", ".env", "path to a .env file (optional)")
