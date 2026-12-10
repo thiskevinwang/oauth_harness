@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -11,19 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/thiskevinwang/oauth_harness/oauth"
-)
-
-var (
-	accentColor = lipgloss.AdaptiveColor{Light: "#5B3FD9", Dark: "#9D8CFF"}
-	titleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FFFFFF")).Background(accentColor).Padding(0, 1)
-	accentStyle = lipgloss.NewStyle().Foreground(accentColor)
-	labelStyle  = lipgloss.NewStyle().Faint(true)
-	headStyle   = lipgloss.NewStyle().Bold(true).Foreground(accentColor)
-	okStyle     = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
-	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#CF222E", Dark: "#F85149"})
-	helpStyle   = lipgloss.NewStyle().Faint(true)
-	codeStyle   = lipgloss.NewStyle().Bold(true).Foreground(accentColor).
-			Border(lipgloss.RoundedBorder()).BorderForeground(accentColor).Padding(0, 3)
 )
 
 // View implements tea.Model.
@@ -41,39 +26,48 @@ func (m Model) View() string {
 		used := lipgloss.Height(header) + lipgloss.Height(body) + lipgloss.Height(help) + 3
 		logLines = max(m.height-used, 0)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, "", m.logView(logLines), "", help)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, "", m.session.log.view(m.contentWidth(), logLines), "", help)
 }
 
 func (m Model) headerView() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("OAuth Device Flow Tester") + "\n\n")
+	b.WriteString(titleStyle.Render(m.flow.Title()) + "\n\n")
 	if m.phase == phaseForm {
 		if m.fileLoaded {
-			b.WriteString(labelStyle.Render("Loaded "+m.envFile) + "\n")
+			b.WriteString(LabelStyle.Render("Loaded "+m.envFile) + "\n")
 		} else {
-			b.WriteString(labelStyle.Render("No "+m.envFile+" found") + "\n")
+			b.WriteString(LabelStyle.Render("No "+m.envFile+" found") + "\n")
 		}
-		b.WriteString(labelStyle.Render("Enter the missing settings.") + "\n")
+		b.WriteString(LabelStyle.Render("Enter the missing settings.") + "\n")
 		return b.String()
 	}
+	cfg, c := m.session.Config, m.session.Client
 	secret := "(none, public client)"
-	if m.cfg.ClientSecret != "" {
+	if cfg.ClientSecret != "" {
 		secret = "set"
 	}
-	auth := ""
-	if m.client != nil && m.client.Metadata.TokenEndpoint != "" {
-		auth = "  " + labelStyle.Render("auth ") + m.client.AuthMethod()
+	clientID, auth := cfg.ClientID, ""
+	if c != nil {
+		clientID = c.ClientID
+		if c.Metadata.TokenEndpoint != "" {
+			auth = "  " + LabelStyle.Render("auth ") + c.AuthMethod()
+		}
 	}
 	envFile := m.envFile
 	if !m.fileLoaded {
 		envFile = "none (environment only)"
 	}
-	b.WriteString(kv("env file", envFile) + "\n")
-	b.WriteString(kv("client_id", m.cfg.ClientID) + "  " + labelStyle.Render("secret ") + secret + auth + "\n")
-	b.WriteString(kv("discovery", m.cfg.DiscoveryURL) + "\n")
-	b.WriteString(kv("scopes", strings.Join(m.cfg.Scopes, " ")) + "\n")
-	if len(m.cfg.Resources) > 0 {
-		b.WriteString(kv("resource", strings.Join(m.cfg.Resources, " ")) + "\n")
+	b.WriteString(KV("env file", envFile) + "\n")
+	b.WriteString(KV("client_id", clientID) + "  " + LabelStyle.Render("secret ") + secret + auth + "\n")
+	b.WriteString(KV("discovery", cfg.DiscoveryURL) + "\n")
+	b.WriteString(KV("scopes", strings.Join(cfg.Scopes, " ")) + "\n")
+	if len(cfg.Resources) > 0 {
+		b.WriteString(KV("resource", strings.Join(cfg.Resources, " ")) + "\n")
+	}
+	if c != nil {
+		for _, line := range m.flow.HeaderLines(&m.session) {
+			b.WriteString(line + "\n")
+		}
 	}
 	return b.String()
 }
@@ -84,14 +78,12 @@ func (m Model) bodyView() string {
 		return m.formView()
 	case phaseDiscovering:
 		return m.spinner.View() + " Fetching discovery document…"
-	case phaseRequestingCode:
-		return m.spinner.View() + " Requesting device code…"
-	case phaseWaiting:
-		return m.waitingView()
+	case phaseRunning:
+		return m.flow.View(&m.session, m.contentWidth(), m.spinner.View())
 	case phaseFetchingUserInfo:
-		return okStyle.Render("✓ Token issued.") + " " + m.spinner.View() + " Fetching userinfo…"
+		return OKStyle.Render("✓ Token issued.") + " " + m.spinner.View() + " Fetching userinfo…"
 	case phaseFailed:
-		return errStyle.Render(fmt.Sprintf("✗ %s failed", m.failStage)) + "\n\n" + wrap(m.failErr.Error(), m.contentWidth())
+		return ErrStyle.Render(fmt.Sprintf("✗ %s failed", m.failStage)) + "\n\n" + Wrap(m.failErr.Error(), m.contentWidth())
 	}
 	return ""
 }
@@ -106,90 +98,15 @@ func (m Model) formView() string {
 		}[in.field]
 		marker := "  "
 		if i == m.focus {
-			marker = accentStyle.Render("› ")
-			label = headStyle.Render(label)
+			marker = AccentStyle.Render("› ")
+			label = HeadStyle.Render(label)
 		}
 		b.WriteString(marker + label + "\n  " + in.input.View() + "\n\n")
 	}
 	if m.formErr != "" {
-		b.WriteString(errStyle.Render(m.formErr) + "\n")
+		b.WriteString(ErrStyle.Render(m.formErr) + "\n")
 	}
 	return b.String()
-}
-
-func (m Model) waitingView() string {
-	var b strings.Builder
-	b.WriteString("Open this URL and enter the code:\n\n")
-	b.WriteString(accentStyle.Render(indent(m.auth.VerificationURI, 2, m.contentWidth())) + "\n\n")
-	b.WriteString(codeStyle.Render(m.auth.UserCode) + "\n\n")
-	if m.auth.VerificationURIComplete != "" {
-		b.WriteString(labelStyle.Render("Or open the prefilled URL:") + "\n" + indent(m.auth.VerificationURIComplete, 2, m.contentWidth()) + "\n\n")
-	}
-	remaining := m.expiresIn()
-	if remaining < 0 {
-		remaining = 0
-	}
-	b.WriteString(m.spinner.View() + " Waiting for approval\n")
-	b.WriteString(fmt.Sprintf("%s  %s  %s\n",
-		kv("expires in", remaining.String()),
-		kv("interval", m.interval.String()),
-		kv("polls", fmt.Sprint(m.polls)),
-	))
-	b.WriteString(kv("last response", m.lastPoll))
-	return b.String()
-}
-
-// logView renders the newest log entries that fit in maxLines lines under a
-// heading. A negative maxLines shows every entry. In verbose mode entries
-// wrap and include their details; otherwise each is cut to one line.
-func (m Model) logView(maxLines int) string {
-	if maxLines == 0 || len(m.log) == 0 {
-		return ""
-	}
-	w := m.contentWidth()
-	var blocks []string
-	used := 0
-	for i := len(m.log) - 1; i >= 0; i-- {
-		e := m.log[i]
-		style := statusStyle(e.status)
-		var lines []string
-		if m.verbose {
-			for _, l := range strings.Split(indent(e.text, 0, w), "\n") {
-				lines = append(lines, style.Render(l))
-			}
-			for _, d := range e.details {
-				for _, l := range strings.Split(indent(d, 4, w), "\n") {
-					lines = append(lines, labelStyle.Render(l))
-				}
-			}
-		} else {
-			lines = []string{style.Render(truncate(e.text, w))}
-		}
-		if maxLines >= 0 && used+len(lines) > maxLines {
-			if len(blocks) == 0 {
-				// Show the start of the newest entry rather than nothing.
-				blocks = append(blocks, strings.Join(lines[:maxLines], "\n"))
-			}
-			break
-		}
-		used += len(lines)
-		blocks = append(blocks, strings.Join(lines, "\n"))
-	}
-	slices.Reverse(blocks)
-	return headStyle.Render("Log") + "\n" + strings.Join(blocks, "\n")
-}
-
-// statusStyle colors request log lines by HTTP status class: 2xx green,
-// 4xx and 5xx red. Other entries stay faint.
-func statusStyle(status int) lipgloss.Style {
-	switch {
-	case status >= 200 && status < 300:
-		return okStyle
-	case status >= 400 && status < 600:
-		return errStyle
-	default:
-		return labelStyle
-	}
 }
 
 // resultView renders the scrollable content of the done phase.
@@ -198,7 +115,7 @@ func (m Model) resultView() string {
 	if body == "" {
 		return ""
 	}
-	return body + "\n\n" + labelStyle.Render("The full token response is printed to stdout on exit.")
+	return body + "\n\n" + LabelStyle.Render("The full token response is printed to stdout on exit.")
 }
 
 // resultBody renders the token, claims, introspection, userinfo, and log
@@ -210,23 +127,23 @@ func (m Model) resultBody() string {
 	w := m.contentWidth()
 	tok := m.token
 	var b strings.Builder
-	b.WriteString(okStyle.Render("✓ Device flow completed.") + "\n\n")
+	b.WriteString(OKStyle.Render("✓ "+m.flow.Name()+" completed.") + "\n\n")
 
-	b.WriteString(headStyle.Render("Token response") + "\n")
-	b.WriteString(kv("token_type", tok.TokenType) + "\n")
+	b.WriteString(HeadStyle.Render("Token response") + "\n")
+	b.WriteString(KV("token_type", tok.TokenType) + "\n")
 	if tok.ExpiresIn > 0 {
 		exp := time.Now().Add(time.Duration(tok.ExpiresIn) * time.Second).Format(time.RFC3339)
-		b.WriteString(kv("expires_in", fmt.Sprintf("%ds (%s)", tok.ExpiresIn, exp)) + "\n")
+		b.WriteString(KV("expires_in", fmt.Sprintf("%ds (%s)", tok.ExpiresIn, exp)) + "\n")
 	}
 	if tok.Scope != "" {
-		b.WriteString(kv("scope", tok.Scope) + "\n")
+		b.WriteString(KV("scope", tok.Scope) + "\n")
 	}
-	b.WriteString(kv("access_token", truncate(tok.AccessToken, w-14)) + "\n")
+	b.WriteString(KV("access_token", Truncate(tok.AccessToken, w-14)) + "\n")
 	if tok.RefreshToken != "" {
-		b.WriteString(kv("refresh_token", truncate(tok.RefreshToken, w-15)) + "\n")
+		b.WriteString(KV("refresh_token", Truncate(tok.RefreshToken, w-15)) + "\n")
 	}
 	if tok.IDToken != "" {
-		b.WriteString(kv("id_token", truncate(tok.IDToken, w-10)) + "\n")
+		b.WriteString(KV("id_token", Truncate(tok.IDToken, w-10)) + "\n")
 	}
 	b.WriteString("\n")
 
@@ -234,13 +151,13 @@ func (m Model) resultBody() string {
 		if jwt == "" {
 			return
 		}
-		b.WriteString(headStyle.Render(title) + labelStyle.Render("  (signature not verified)") + "\n")
+		b.WriteString(HeadStyle.Render(title) + LabelStyle.Render("  (signature not verified)") + "\n")
 		claims, err := oauth.DecodeJWTClaims(jwt)
 		if err != nil {
-			b.WriteString(labelStyle.Render(err.Error()+", likely an opaque token") + "\n\n")
+			b.WriteString(LabelStyle.Render(err.Error()+", likely an opaque token") + "\n\n")
 			return
 		}
-		b.WriteString(prettyJSON(claims) + "\n\n")
+		b.WriteString(PrettyJSON(claims) + "\n\n")
 	}
 	writeClaims("ID token claims", tok.IDToken)
 	writeClaims("Access token claims", tok.AccessToken)
@@ -248,12 +165,12 @@ func (m Model) resultBody() string {
 
 	switch {
 	case m.userInfoErr != nil:
-		b.WriteString(headStyle.Render("Userinfo") + "\n" + errStyle.Render(wrap(m.userInfoErr.Error(), w)) + "\n\n")
+		b.WriteString(HeadStyle.Render("Userinfo") + "\n" + ErrStyle.Render(Wrap(m.userInfoErr.Error(), w)) + "\n\n")
 	case m.userInfo != nil:
-		b.WriteString(headStyle.Render("Userinfo") + "\n" + prettyJSON(m.userInfo) + "\n\n")
+		b.WriteString(HeadStyle.Render("Userinfo") + "\n" + PrettyJSON(m.userInfo) + "\n\n")
 	}
 
-	b.WriteString(m.logView(-1))
+	b.WriteString(m.session.log.view(w, -1))
 	return b.String()
 }
 
@@ -264,7 +181,7 @@ func (m Model) readout() string {
 	body := m.resultBody()
 	if m.phase != phaseDone {
 		body = m.bodyView()
-		if log := m.logView(-1); log != "" {
+		if log := m.session.log.view(m.contentWidth(), -1); log != "" {
 			body += "\n\n" + log
 		}
 	}
@@ -284,24 +201,24 @@ func (m Model) introspectionView() string {
 	}
 	w := m.contentWidth()
 	var b strings.Builder
-	b.WriteString(headStyle.Render("Access token introspection") + labelStyle.Render("  (RFC 7662)") + "\n")
+	b.WriteString(HeadStyle.Render("Access token introspection") + LabelStyle.Render("  (RFC 7662)") + "\n")
 	switch {
 	case m.introspecting:
-		b.WriteString(labelStyle.Render("Introspecting…") + "\n")
+		b.WriteString(LabelStyle.Render("Introspecting…") + "\n")
 	case m.introspectionErr != nil:
-		b.WriteString(errStyle.Render(wrap(m.introspectionErr.Error(), w)) + "\n")
-		if m.cfg.ClientSecret == "" {
-			b.WriteString(labelStyle.Render(wrap("This is a public client. Introspection endpoints usually require client credentials; Clerk's accepts only HTTP Basic with a client secret.", w)) + "\n")
+		b.WriteString(ErrStyle.Render(Wrap(m.introspectionErr.Error(), w)) + "\n")
+		if m.session.Client.ClientSecret == "" {
+			b.WriteString(LabelStyle.Render(Wrap("This is a public client. Introspection endpoints usually require client credentials; Clerk's accepts only HTTP Basic with a client secret.", w)) + "\n")
 		}
 	case m.introspection != nil:
 		if m.introspection.Active {
-			b.WriteString(okStyle.Render("✓ active") + "\n")
+			b.WriteString(OKStyle.Render("✓ active") + "\n")
 		} else {
-			b.WriteString(errStyle.Render("✗ inactive") + "\n")
+			b.WriteString(ErrStyle.Render("✗ inactive") + "\n")
 		}
-		b.WriteString(prettyJSON(m.introspection.Raw) + "\n")
+		b.WriteString(PrettyJSON(m.introspection.Raw) + "\n")
 	default:
-		b.WriteString(labelStyle.Render(wrap("Press i to send the access token to "+m.client.Metadata.IntrospectionEndpoint, w)) + "\n")
+		b.WriteString(LabelStyle.Render(Wrap("Press i to send the access token to "+m.session.Client.Metadata.IntrospectionEndpoint, w)) + "\n")
 	}
 	return b.String() + "\n"
 }
@@ -315,25 +232,28 @@ func (m Model) helpText() string {
 }
 
 func (m Model) keyHelp() string {
-	logKey := "c copy • W verbose log"
-	if m.verbose {
-		logKey = "c copy • W compact log"
+	common := "c copy • W verbose log • q quit"
+	if m.session.log.verbose {
+		common = "c copy • W compact log • q quit"
 	}
 	switch m.phase {
 	case phaseForm:
 		return "tab/↑↓ move • enter next/submit • esc quit"
-	case phaseWaiting:
-		return "o open browser • " + logKey + " • q quit"
+	case phaseRunning:
+		if keys := m.flow.Keys(); keys != "" {
+			return keys + " • " + common
+		}
+		return common
 	case phaseDone:
 		introspectKey := ""
 		if m.canIntrospect() {
 			introspectKey = "i introspect • "
 		}
-		return "↑↓/pgup/pgdn scroll • " + introspectKey + "r run again • " + logKey + " • q quit"
+		return "↑↓/pgup/pgdn scroll • " + introspectKey + "r run again • " + common
 	case phaseFailed:
-		return "r retry • " + logKey + " • q quit"
+		return "r retry • " + common
 	default:
-		return logKey + " • q quit"
+		return common
 	}
 }
 
@@ -352,51 +272,4 @@ func (m Model) contentWidth() int {
 		return 100
 	}
 	return m.width
-}
-
-func kv(k, v string) string {
-	if v == "" {
-		v = labelStyle.Render("—")
-	}
-	return labelStyle.Render(k) + " " + v
-}
-
-func prettyJSON(v any) string {
-	out, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err.Error()
-	}
-	return string(out)
-}
-
-func truncate(s string, n int) string {
-	if n < 2 {
-		n = 2
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}
-
-func wrap(s string, width int) string {
-	return lipgloss.NewStyle().Width(width).Render(s)
-}
-
-// indent hard-wraps s to width, including inside long words such as URLs,
-// and prefixes every line with n spaces.
-func indent(s string, n, width int) string {
-	inner := max(width-n, 10)
-	var out []string
-	for _, line := range strings.Split(s, "\n") {
-		r := []rune(line)
-		for len(r) > inner {
-			out = append(out, string(r[:inner]))
-			r = r[inner:]
-		}
-		out = append(out, string(r))
-	}
-	pad := strings.Repeat(" ", n)
-	return pad + strings.Join(out, "\n"+pad)
 }

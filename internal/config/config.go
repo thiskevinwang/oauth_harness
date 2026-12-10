@@ -24,7 +24,7 @@ const (
 // DefaultScopes is used when SCOPES is unset.
 const DefaultScopes = "openid profile email"
 
-// Config holds the client settings for one device flow run.
+// Config holds the client settings for one run.
 type Config struct {
 	ClientID     string
 	ClientSecret string
@@ -71,4 +71,15 @@ func NormalizeDiscoveryURL(raw string) string {
 		return u
 	}
 	return strings.TrimRight(u, "/") + "/.well-known/openid-configuration"
+}
+
+// StringList is a repeatable string flag.
+type StringList []string
+
+func (l *StringList) String() string { return strings.Join(*l, " ") }
+
+// Set implements flag.Value.
+func (l *StringList) Set(v string) error {
+	*l = append(*l, v)
+	return nil
 }

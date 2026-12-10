@@ -286,3 +286,20 @@ func TestIntrospect(t *testing.T) {
 		t.Errorf("Introspect without endpoint error = %v", err)
 	}
 }
+
+func TestOAuthErrorMessage(t *testing.T) {
+	tests := []struct {
+		err  OAuthError
+		want string
+	}{
+		{OAuthError{Status: 400, Code: "invalid_grant", Description: "expired"}, "invalid_grant: expired (HTTP 400)"},
+		{OAuthError{Status: 400, Code: "invalid_grant"}, "invalid_grant (HTTP 400)"},
+		{OAuthError{Code: "access_denied", Description: "user declined"}, "access_denied: user declined"},
+		{OAuthError{Status: 502, Body: "upstream exploded"}, "HTTP 502: upstream exploded"},
+	}
+	for _, tt := range tests {
+		if got := tt.err.Error(); got != tt.want {
+			t.Errorf("Error() = %q, want %q", got, tt.want)
+		}
+	}
+}

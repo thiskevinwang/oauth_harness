@@ -12,12 +12,21 @@ import (
 // Metadata holds the OpenID provider metadata fields the flows use.
 type Metadata struct {
 	Issuer                            string   `json:"issuer"`
+	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
 	DeviceAuthorizationEndpoint       string   `json:"device_authorization_endpoint"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
 	UserinfoEndpoint                  string   `json:"userinfo_endpoint"`
 	IntrospectionEndpoint             string   `json:"introspection_endpoint"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	GrantTypesSupported               []string `json:"grant_types_supported"`
+	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+
+	// ClientIDMetadataDocumentSupported reports that the server accepts a
+	// client ID metadata document URL as client_id.
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported"`
+	// AuthorizationResponseIssParameterSupported reports that authorization
+	// responses carry iss (RFC 9207).
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
 }
 
 // Discover fetches the OpenID provider metadata document at discoveryURL. It

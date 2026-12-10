@@ -3,6 +3,7 @@ version: '3'
 
 vars:
   BIN: ./bin/devicecode
+  AUTHCODE_BIN: ./bin/authcode
 
 tasks:
   default:
@@ -12,25 +13,27 @@ tasks:
     silent: true
 
   build:
-    desc: Build the binary
+    desc: Build the binaries
     sources:
       - '**/*.go'
       - go.mod
       - go.sum
     generates:
       - '{{.BIN}}'
+      - '{{.AUTHCODE_BIN}}'
     cmds:
       - go build -o {{.BIN}} ./cmd/devicecode
+      - go build -o {{.AUTHCODE_BIN}} ./cmd/authcode
 
   run:
-    desc: 'Run the tester; pass flags after --, e.g. task run -- -resource https://api.example.com -scopes "profile email"'
+    desc: 'Run the device flow tester; pass flags after --, e.g. task run -- -resource https://api.example.com -scopes "profile email"'
     deps: [build]
     interactive: true
     cmds:
       - '{{.BIN}} {{.CLI_ARGS}}'
 
   run:staging:
-    desc: Run the tester with .env.staging; pass flags after --
+    desc: Run the device flow tester with .env.staging; pass flags after --
     interactive: true
     preconditions:
       - sh: test -f .env.staging
@@ -40,7 +43,7 @@ tasks:
       - '{{.BIN}} -env .env.staging {{.CLI_ARGS}}'
 
   run:production:
-    desc: Run the tester with .env.production; pass flags after --
+    desc: Run the device flow tester with .env.production; pass flags after --
     interactive: true
     preconditions:
       - sh: test -f .env.production
@@ -48,6 +51,33 @@ tasks:
     cmds:
       - task: build
       - '{{.BIN}} -env .env.production {{.CLI_ARGS}}'
+
+  authcode:
+    desc: 'Run the authorization code tester (CIMD client through a cloudflared tunnel, PKCE); pass flags after --, e.g. task authcode -- -no-pkce'
+    deps: [build]
+    interactive: true
+    cmds:
+      - '{{.AUTHCODE_BIN}} {{.CLI_ARGS}}'
+
+  authcode:staging:
+    desc: Run the authorization code tester with .env.staging; pass flags after --
+    interactive: true
+    preconditions:
+      - sh: test -f .env.staging
+        msg: .env.staging not found; copy .env.template to .env.staging and fill it in
+    cmds:
+      - task: build
+      - '{{.AUTHCODE_BIN}} -env .env.staging {{.CLI_ARGS}}'
+
+  authcode:production:
+    desc: Run the authorization code tester with .env.production; pass flags after --
+    interactive: true
+    preconditions:
+      - sh: test -f .env.production
+        msg: .env.production not found; copy .env.template to .env.production and fill it in
+    cmds:
+      - task: build
+      - '{{.AUTHCODE_BIN}} -env .env.production {{.CLI_ARGS}}'
 
   test:
     desc: Run unit tests
