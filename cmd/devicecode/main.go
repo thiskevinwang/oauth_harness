@@ -13,12 +13,13 @@ import (
 
 	"github.com/thiskevinwang/oauth_harness/internal/config"
 	"github.com/thiskevinwang/oauth_harness/internal/tui"
+	"github.com/thiskevinwang/oauth_harness/internal/tui/devicecodeui"
 )
 
 func main() {
 	envFile := flag.String("env", ".env", "path to a .env file (optional)")
 	scopes := flag.String("scopes", "", "space-separated scopes; overrides SCOPES")
-	var resources stringList
+	var resources config.StringList
 	flag.Var(&resources, "resource", "RFC 8707 resource indicator; repeatable; overrides RESOURCE")
 	flag.Parse()
 
@@ -40,7 +41,7 @@ func run(envFile, scopes string, resources []string) error {
 		cfg.Resources = resources
 	}
 
-	final, err := tea.NewProgram(tui.New(cfg, envFile, fileLoaded), tea.WithAltScreen()).Run()
+	final, err := tea.NewProgram(tui.New(devicecodeui.New(), cfg, envFile, fileLoaded), tea.WithAltScreen()).Run()
 	if err != nil {
 		return err
 	}
@@ -51,15 +52,5 @@ func run(envFile, scopes string, resources []string) error {
 		}
 		fmt.Println(string(out))
 	}
-	return nil
-}
-
-// stringList is a repeatable string flag.
-type stringList []string
-
-func (l *stringList) String() string { return strings.Join(*l, " ") }
-
-func (l *stringList) Set(v string) error {
-	*l = append(*l, v)
 	return nil
 }

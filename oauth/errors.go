@@ -6,8 +6,11 @@ import (
 	"strings"
 )
 
-// OAuthError is an error response from an OAuth endpoint (RFC 6749 §5.2).
+// OAuthError is an error response from an OAuth endpoint (RFC 6749 §5.2),
+// or an error redirect from the authorization endpoint (§4.1.2.1), which
+// has no HTTP status.
 type OAuthError struct {
+	// Status is the HTTP status, or 0 for an error redirect.
 	Status      int
 	Code        string `json:"error"`
 	Description string `json:"error_description"`
@@ -15,13 +18,17 @@ type OAuthError struct {
 }
 
 func (e *OAuthError) Error() string {
+	msg := e.Code
+	if e.Description != "" {
+		msg += ": " + e.Description
+	}
 	switch {
-	case e.Code != "" && e.Description != "":
-		return fmt.Sprintf("%s: %s (HTTP %d)", e.Code, e.Description, e.Status)
-	case e.Code != "":
-		return fmt.Sprintf("%s (HTTP %d)", e.Code, e.Status)
-	default:
+	case e.Code == "":
 		return fmt.Sprintf("HTTP %d: %s", e.Status, truncate(e.Body, 200))
+	case e.Status == 0:
+		return msg
+	default:
+		return fmt.Sprintf("%s (HTTP %d)", msg, e.Status)
 	}
 }
 
