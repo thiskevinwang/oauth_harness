@@ -73,7 +73,7 @@ It uses `OPENID_DISCOVERY_URL`, `SCOPES`, and `RESOURCE` from the env file. `CLI
 | Flag | Notes |
 | --- | --- |
 | `-no-pkce` | Sends the request without a code challenge. Clerk requires PKCE for CIMD clients, so expect `invalid_request`. |
-| `-client-name NAME` | The document's `client_name`, shown on the consent screen. |
+| `-client-name NAME` | The document's `client_name`, shown on the consent screen. Defaults to `OAuth Harness`. |
 | `-client-id ID -redirect-uri http://127.0.0.1:PORT/callback` | Uses a registered public client instead of a CIMD document, with no tunnel. The redirect URI must be registered for the client. |
 | `-env`, `-scopes`, `-resource` | As for the device flow. |
 
